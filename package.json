@@ -1,6 +1,7 @@
 {
   "name": "paseo-mobile-file-open",
   "private": true,
+  "type": "module",
   "version": "0.0.2",
   "files": [
     "paseo-plugin.json",
