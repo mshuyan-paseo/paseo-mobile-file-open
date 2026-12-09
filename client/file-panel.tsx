@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, Share, Text, View } from 'react-native';
 import type { PluginFilePanelProps } from '@getpaseo/plugin/client';
-import { DocumentFrame } from '@getpaseo/plugin/client/ui';
-import { audioMime, previewKind, previewLocalFile, shareOnIOS, toBase64 } from '../shared/file-actions';
+import { DocumentFrame, ScrollView } from '@getpaseo/plugin/client/ui';
+import { audioMime, canPreview, previewKind, previewLocalFile, shareOnIOS, toBase64 } from '../shared/file-actions';
 
 type Props=PluginFilePanelProps & {playAudio:(audio:{base64:string;mimeType:string})=>Promise<void>};
 
@@ -13,10 +13,9 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
   const [previewUrl,setPreviewUrl]=useState<string|null>(null);
   const operation=useRef(0);
   const mime=audioMime(file.extension);
+  // The web DocumentFrame cannot initialize video, image or office documents; see canPreview.
   const candidate=previewKind(file.extension);
-  // The web DocumentFrame sandbox does not initialize the browser's media document.
-  // Native iOS uses a WebView/local file instead of that sandboxed web iframe.
-  const preview=candidate==='video'&&Platform.OS==='web'?null:candidate;
+  const preview=canPreview(candidate,Platform.OS)?candidate:null;
   const nativeShare=Platform.OS==='ios' && typeof Share?.share==='function';
   useEffect(()=>{
     operation.current++;
@@ -68,7 +67,7 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
     {nativeShare && button(busy==='share'?'正在准备文件…':'使用其他应用打开','share')}
     {!!error && <Text accessibilityRole="alert" selectable style={{color:theme.colors.statusDanger}}>{error}</Text>}
   </View>;
-  return <View style={{flex:1,padding:layout.compact?18:28,gap:16,backgroundColor:theme.colors.surface0}}>
+  return <ScrollView style={{flex:1,backgroundColor:theme.colors.surface0}} contentContainerStyle={{padding:layout.compact?18:28,gap:16}}>
     <Text selectable style={{color:theme.colors.foreground,fontSize:18,fontWeight:'600'}}>{file.name}</Text>
     <Text style={{color:theme.colors.foreground,fontSize:14}}>{(file.size/1024/1024).toFixed(2)} MB</Text>
     {preview && button(busy==='preview'?'正在准备预览…':(preview==='document'?'尝试在 Paseo 内预览':'在 Paseo 内预览'),'preview')}
@@ -83,5 +82,5 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
     </Text>}
     {!!message && <Text style={{color:theme.colors.foreground}}>{message}</Text>}
     {!!error && <Text accessibilityRole="alert" selectable style={{color:theme.colors.statusDanger}}>{error}</Text>}
-  </View>;
+  </ScrollView>;
 }

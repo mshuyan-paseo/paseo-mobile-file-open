@@ -15,13 +15,29 @@ export function audioMime(extension: string): string | null {
   return types[ext]??null;
 }
 
-export function previewKind(extension:string):'video'|'pdf'|'image'|'document'|null{
+export type PreviewKind='video'|'pdf'|'image'|'document';
+
+export function previewKind(extension:string):PreviewKind|null{
   const ext=extension.toLowerCase().replace(/^\./,'');
   if(['mp4','mov','m4v','webm','mkv','avi','mpg','mpeg','wmv','3gp'].includes(ext))return 'video';
   if(ext==='pdf')return 'pdf';
   if(['heic','heif','tif','tiff','psd'].includes(ext))return 'image';
   if(['doc','docx','xls','xlsx','ppt','pptx','odt','ods','odp','pages','numbers','key'].includes(ext))return 'document';
   return null;
+}
+
+/** The client platforms Paseo runs on; the first value is the browser build. */
+export type ClientPlatform='web'|'ios'|'android'|'macos'|'windows'|'linux';
+
+/**
+ * Whether a client can show `kind` in Paseo's DocumentFrame.
+ * The web DocumentFrame loads the file into a sandboxed iframe, and only a PDF document initializes
+ * there; video, images and office documents need the native client's WebView. Native clients show
+ * every kind, with no guarantee that each format decodes on the device.
+ */
+export function canPreview(kind:PreviewKind|null,platform:ClientPlatform):boolean{
+  if(!kind)return false;
+  return platform==='web'?kind==='pdf':true;
 }
 
 export async function previewLocalFile(file:{url():Promise<string>}):Promise<string>{

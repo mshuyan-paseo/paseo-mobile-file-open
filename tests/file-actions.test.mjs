@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   FILE_EXTENSIONS,
   audioMime,
+  canPreview,
   previewKind,
   previewLocalFile,
   shareOnIOS,
@@ -34,6 +35,24 @@ test('previewKind classifies preview targets and leaves archives to other apps',
   assert.equal(previewKind('docx'), 'document');
   assert.equal(previewKind('zip'), null);
   assert.equal(previewKind('mp3'), null);
+});
+
+test('canPreview offers only PDF on the web and every kind on native clients', () => {
+  for (const kind of ['video', 'pdf', 'image', 'document']) {
+    assert.equal(canPreview(kind, 'web'), kind === 'pdf', `web ${kind}`);
+    for (const platform of ['ios', 'android', 'macos', 'windows', 'linux']) {
+      assert.equal(canPreview(kind, platform), true, `${platform} ${kind}`);
+    }
+  }
+  assert.equal(canPreview(null, 'web'), false);
+  assert.equal(canPreview(null, 'ios'), false);
+});
+
+test('every extension with a preview button on the web is a PDF and every video hides it', () => {
+  for (const extension of FILE_EXTENSIONS) {
+    const kind = previewKind(extension);
+    assert.equal(canPreview(kind, 'web'), extension === 'pdf', extension);
+  }
 });
 
 test('every handled audio or preview format is registered with the file panel', () => {
