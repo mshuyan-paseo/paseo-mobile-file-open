@@ -2,7 +2,7 @@
   "name": "paseo-mobile-file-open",
   "private": true,
   "type": "module",
-  "version": "0.0.2",
+  "version": "0.1.0",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
