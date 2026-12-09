@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, Share, Text, View } from 'react-native';
 import type { PluginFilePanelProps } from '@getpaseo/plugin/client';
 import { DocumentFrame, ScrollView } from '@getpaseo/plugin/client/ui';
-import { audioMime, canPreview, previewKind, previewLocalFile, shareOnIOS, toBase64 } from '../shared/file-actions';
+import { audioMime, canPreview, playbackErrorMessage, previewKind, previewLocalFile, shareOnIOS, toBase64 } from '../shared/file-actions';
 
-type Props=PluginFilePanelProps & {playAudio:(audio:{base64:string;mimeType:string})=>Promise<void>};
+type AudioSource={base64:string;mimeType:string};
+/** Null when the client has no `playAudio`, which hides the listen button. */
+type Props=PluginFilePanelProps & {playAudio:((audio:AudioSource)=>Promise<void>)|null};
 
 export function FilePanel({file,theme,layout,playAudio}:Props){
   const [busy,setBusy]=useState<string|null>(null);
@@ -36,14 +38,14 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
         const result=await shareOnIOS(file,(content,options)=>active()?Share.share(content,options):Promise.resolve({action:Share.dismissedAction})) as {action?:string};
         if(active())setMessage(result.action===Share.dismissedAction?'已取消分享':'系统分享菜单已关闭');
       }else{
-        if(!mime)throw new Error('此格式请使用其他应用打开。');
+        if(!mime||!playAudio)throw new Error('此格式或当前客户端不支持应用内试听，请使用其他应用打开。');
         if(file.size>20*1024*1024)throw new Error('文件较大，请使用其他应用打开。');
         const bytes=await file.readBytes();
         if(!active())return;
         await playAudio({base64:toBase64(bytes),mimeType:mime});
         if(active())setMessage('试听结束');
       }
-    }catch(e){if(active())setError(e instanceof Error?e.message:String(e));}
+    }catch(e){if(active())setError(kind==='audio'?playbackErrorMessage(e):e instanceof Error?e.message:String(e));}
     finally{if(active())setBusy(null);}
   };
   const button=(label:string,kind:'share'|'audio'|'preview')=>(
@@ -71,7 +73,7 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
     <Text selectable style={{color:theme.colors.foreground,fontSize:18,fontWeight:'600'}}>{file.name}</Text>
     <Text style={{color:theme.colors.foreground,fontSize:14}}>{(file.size/1024/1024).toFixed(2)} MB</Text>
     {preview && button(busy==='preview'?'正在准备预览…':(preview==='document'?'尝试在 Paseo 内预览':'在 Paseo 内预览'),'preview')}
-    {mime && button(busy==='audio'?'正在读取或播放…':'在 Paseo 内试听','audio')}
+    {mime && playAudio && button(busy==='audio'?'正在读取或播放…':'在 Paseo 内试听','audio')}
     {preview && <Text style={{color:theme.colors.foreground,fontSize:14,lineHeight:22}}>如果当前设备无法显示此格式，可使用其他应用打开。</Text>}
     {nativeShare && <>
       <Text style={{color:theme.colors.foreground,fontSize:14,lineHeight:22}}>使用 iOS 系统菜单选择兼容应用，或选择“存储到文件”。</Text>

@@ -5,6 +5,7 @@ import {
   FILE_EXTENSIONS,
   audioMime,
   canPreview,
+  playbackErrorMessage,
   previewKind,
   previewLocalFile,
   shareOnIOS,
@@ -26,6 +27,26 @@ test('audioMime normalizes case and leading dot and rejects non-audio', () => {
   assert.equal(audioMime('opus'), 'audio/ogg');
   assert.equal(audioMime('mp4'), null);
   assert.equal(audioMime('wma'), null);
+  // client.playAudio accepts only an audio MIME type, and never raw PCM.
+  for (const ext of FILE_EXTENSIONS) {
+    const mime = audioMime(ext);
+    if (mime) assert.match(mime, /^audio\/[\w.+-]+$/, ext);
+  }
+});
+
+test('playbackErrorMessage explains the SDK playback errors and passes unknown ones through', () => {
+  assert.equal(
+    playbackErrorMessage(new Error('Audio playback requires a user interaction')),
+    '浏览器要求播放由用户操作触发，请再点一次“在 Paseo 内试听”。',
+  );
+  assert.equal(playbackErrorMessage(new Error('Playback stopped')), '播放已停止。');
+  assert.equal(playbackErrorMessage(new Error('Audio engine destroyed')), '播放器已关闭，请重新打开文件后重试。');
+  const decode = Object.assign(new Error('Unable to decode audio data'), { name: 'EncodingError' });
+  assert.equal(playbackErrorMessage(decode), '当前设备无法解码此音频，请使用其他应用打开。');
+  assert.equal(playbackErrorMessage(new Error('The operation was unable to decode audio data')), '当前设备无法解码此音频，请使用其他应用打开。');
+  assert.equal(playbackErrorMessage(new Error('Audio must have an audio MIME type, such as audio/wav')), '音频数据无效，无法试听。');
+  assert.equal(playbackErrorMessage(new Error('Network request failed')), 'Network request failed');
+  assert.equal(playbackErrorMessage('plain text'), 'plain text');
 });
 
 test('previewKind classifies preview targets and leaves archives to other apps', () => {

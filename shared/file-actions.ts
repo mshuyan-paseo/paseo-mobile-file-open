@@ -15,6 +15,22 @@ export function audioMime(extension: string): string | null {
   return types[ext]??null;
 }
 
+/**
+ * A Chinese message for an error thrown by `client.playAudio`. The SDK binds the audio output when
+ * playback starts: a browser that has not seen a user interaction refuses it, and a format the
+ * device cannot decode fails while decoding. Unknown errors keep their own message.
+ */
+export function playbackErrorMessage(error:unknown):string{
+  const raw=error instanceof Error?error.message:String(error);
+  const name=error instanceof Error?error.name:'';
+  if(raw==='Audio playback requires a user interaction')return '浏览器要求播放由用户操作触发，请再点一次“在 Paseo 内试听”。';
+  if(raw==='Playback stopped')return '播放已停止。';
+  if(raw==='Audio engine destroyed')return '播放器已关闭，请重新打开文件后重试。';
+  if(name==='EncodingError'||/decode/i.test(raw))return '当前设备无法解码此音频，请使用其他应用打开。';
+  if(raw.startsWith('Audio must'))return '音频数据无效，无法试听。';
+  return raw;
+}
+
 export type PreviewKind='video'|'pdf'|'image'|'document';
 
 export function previewKind(extension:string):PreviewKind|null{
