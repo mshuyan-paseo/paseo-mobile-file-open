@@ -12,11 +12,14 @@ const IMAGE_EXTENSIONS = ['heic', 'heif', 'tif', 'tiff', 'psd'];
  * Extensions the file panel takes over on `platform`: only formats that get a preview or a listen
  * button there (see `canPreview`), so the panel never opens just to show a file name. The web
  * client previews PDF only; native clients also preview video, office documents and images.
+ * `canPlayAudio` tells whether the client provides `playAudio`; without it the panel could offer
+ * nothing for an audio file, so no audio format is taken over.
  */
-export function handledExtensions(platform: string): string[] {
+export function handledExtensions(platform: string, canPlayAudio: boolean): string[] {
+  const audio = canPlayAudio ? AUDIO_EXTENSIONS : [];
   return platform === 'web'
-    ? [...AUDIO_EXTENSIONS, 'pdf']
-    : [...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS, 'pdf', ...DOCUMENT_EXTENSIONS, ...IMAGE_EXTENSIONS];
+    ? [...audio, 'pdf']
+    : [...audio, ...VIDEO_EXTENSIONS, 'pdf', ...DOCUMENT_EXTENSIONS, ...IMAGE_EXTENSIONS];
 }
 
 export function audioMime(extension: string): string | null {

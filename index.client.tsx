@@ -12,7 +12,7 @@ export default function contribute(client: PluginClientContext) {
   // Only formats this client can preview or play: others keep the host's default handling.
   return client.addFilePanel({
     id: 'open-share', title: '预览、试听与打开', icon: 'Share2',
-    files: { extensions: handledExtensions(Platform.OS) },
+    files: { extensions: handledExtensions(Platform.OS, playAudio !== null) },
     Component: (props: PluginFilePanelProps) => <FilePanel {...props} playAudio={playAudio} />,
   });
 }
