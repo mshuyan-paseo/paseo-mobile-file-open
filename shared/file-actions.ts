@@ -1,18 +1,27 @@
-export const FILE_EXTENSIONS = [
-  'wav','mp3','m4a','aac','flac','ogg','opus','aiff','aif','wma',
-  'mp4','mov','m4v','webm','mkv','avi','mpg','mpeg','wmv','3gp',
-  'pdf','doc','docx','xls','xlsx','ppt','pptx','odt','ods','odp',
-  'pages','numbers','key','epub','mobi','zip','7z','rar','tar','gz',
-  'heic','heif','tif','tiff','psd','blend','glb','gltf','stl','bin',
-];
+/** Audio formats with a “listen” button on every client that provides `playAudio`. */
+const AUDIO_MIME_TYPES: Readonly<Record<string, string>> = {
+  wav: 'audio/wav', mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac',
+  flac: 'audio/flac', aif: 'audio/aiff', aiff: 'audio/aiff', ogg: 'audio/ogg', opus: 'audio/ogg',
+};
+export const AUDIO_EXTENSIONS: readonly string[] = Object.keys(AUDIO_MIME_TYPES);
+const VIDEO_EXTENSIONS = ['mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi', 'mpg', 'mpeg', 'wmv', '3gp'];
+const DOCUMENT_EXTENSIONS = ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'pages', 'numbers', 'key'];
+const IMAGE_EXTENSIONS = ['heic', 'heif', 'tif', 'tiff', 'psd'];
+
+/**
+ * Extensions the file panel takes over on `platform`: only formats that get a preview or a listen
+ * button there (see `canPreview`), so the panel never opens just to show a file name. The web
+ * client previews PDF only; native clients also preview video, office documents and images.
+ */
+export function handledExtensions(platform: string): string[] {
+  return platform === 'web'
+    ? [...AUDIO_EXTENSIONS, 'pdf']
+    : [...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS, 'pdf', ...DOCUMENT_EXTENSIONS, ...IMAGE_EXTENSIONS];
+}
 
 export function audioMime(extension: string): string | null {
   const ext = extension.toLowerCase().replace(/^\./, '');
-  const types:Record<string,string>={
-    wav:'audio/wav',mp3:'audio/mpeg',m4a:'audio/mp4',aac:'audio/aac',
-    flac:'audio/flac',aif:'audio/aiff',aiff:'audio/aiff',ogg:'audio/ogg',opus:'audio/ogg',
-  };
-  return types[ext]??null;
+  return Object.hasOwn(AUDIO_MIME_TYPES, ext) ? AUDIO_MIME_TYPES[ext]! : null;
 }
 
 /**
@@ -35,10 +44,10 @@ export type PreviewKind='video'|'pdf'|'image'|'document';
 
 export function previewKind(extension:string):PreviewKind|null{
   const ext=extension.toLowerCase().replace(/^\./,'');
-  if(['mp4','mov','m4v','webm','mkv','avi','mpg','mpeg','wmv','3gp'].includes(ext))return 'video';
+  if(VIDEO_EXTENSIONS.includes(ext))return 'video';
   if(ext==='pdf')return 'pdf';
-  if(['heic','heif','tif','tiff','psd'].includes(ext))return 'image';
-  if(['doc','docx','xls','xlsx','ppt','pptx','odt','ods','odp','pages','numbers','key'].includes(ext))return 'document';
+  if(IMAGE_EXTENSIONS.includes(ext))return 'image';
+  if(DOCUMENT_EXTENSIONS.includes(ext))return 'document';
   return null;
 }
 

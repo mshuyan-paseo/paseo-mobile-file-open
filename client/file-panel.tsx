@@ -2,55 +2,38 @@ import { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, Share, Text, View } from 'react-native';
 import type { PluginFilePanelProps } from '@getpaseo/plugin/client';
 import { DocumentFrame, ScrollView } from '@getpaseo/plugin/client/ui';
-import { audioMime, canPreview, playbackErrorMessage, previewKind, previewLocalFile, shareOnIOS, toBase64 } from '../shared/file-actions';
+import { audioMime, canPreview, previewKind } from '../shared/file-actions';
+import { createPanelOperations, EMPTY_PANEL_STATE, type PanelOperationsDeps, type PanelState } from './panel-operations';
 
-type AudioSource={base64:string;mimeType:string};
 /** Null when the client has no `playAudio`, which hides the listen button. */
-type Props=PluginFilePanelProps & {playAudio:((audio:AudioSource)=>Promise<void>)|null};
+type Props=PluginFilePanelProps & {playAudio:((audio:{base64:string;mimeType:string})=>Promise<void>)|null};
 
 export function FilePanel({file,theme,layout,playAudio}:Props){
-  const [busy,setBusy]=useState<string|null>(null);
-  const [error,setError]=useState('');
-  const [message,setMessage]=useState('');
-  const [previewUrl,setPreviewUrl]=useState<string|null>(null);
-  const operation=useRef(0);
+  const [state,setState]=useState<PanelState>(EMPTY_PANEL_STATE);
+  const {busy,error,message,previewUrl}=state;
+  // Latest state for the operations, which run outside React's render.
+  const view=useRef({current:state,set:(patch:Partial<PanelState>)=>setState(previous=>({...previous,...patch}))}); view.current.current=state;
   const mime=audioMime(file.extension);
   // The web DocumentFrame cannot initialize video, image or office documents; see canPreview.
   const candidate=previewKind(file.extension);
   const preview=canPreview(candidate,Platform.OS)?candidate:null;
   const nativeShare=Platform.OS==='ios' && typeof Share?.share==='function';
+  const deps=():PanelOperationsDeps=>({
+    mime,playAudio,
+    share:nativeShare?(content,options)=>Share.share(content,options):null,
+    dismissedAction:nativeShare?Share.dismissedAction:undefined,
+  });
+  const operations=useRef<ReturnType<typeof createPanelOperations>|null>(null);
+  if(!operations.current)operations.current=createPanelOperations(view.current,deps);
+  const {run,reset,dropPreview,invalidate}=operations.current;
   useEffect(()=>{
-    operation.current++;
-    setPreviewUrl(null);setBusy(null);setError('');setMessage('');
-    const unwatch=file.watch(()=>{operation.current++;setPreviewUrl(null);setBusy(null);});
-    return ()=>{operation.current++;unwatch();};
+    reset();
+    const unwatch=file.watch(dropPreview);
+    return ()=>{invalidate();unwatch();};
   },[file]);
-  const run=async(kind:'share'|'audio'|'preview')=>{
-    if(busy)return;
-    const current=++operation.current;
-    const active=()=>operation.current===current;
-    setError('');setMessage('');setBusy(kind);
-    try{
-      if(kind==='preview'){
-        const url=await previewLocalFile(file);
-        if(active())setPreviewUrl(url);
-      }else if(kind==='share'){
-        const result=await shareOnIOS(file,(content,options)=>active()?Share.share(content,options):Promise.resolve({action:Share.dismissedAction})) as {action?:string};
-        if(active())setMessage(result.action===Share.dismissedAction?'已取消分享':'系统分享菜单已关闭');
-      }else{
-        if(!mime||!playAudio)throw new Error('此格式或当前客户端不支持应用内试听，请使用其他应用打开。');
-        if(file.size>20*1024*1024)throw new Error('文件较大，请使用其他应用打开。');
-        const bytes=await file.readBytes();
-        if(!active())return;
-        await playAudio({base64:toBase64(bytes),mimeType:mime});
-        if(active())setMessage('试听结束');
-      }
-    }catch(e){if(active())setError(kind==='audio'?playbackErrorMessage(e):e instanceof Error?e.message:String(e));}
-    finally{if(active())setBusy(null);}
-  };
   const button=(label:string,kind:'share'|'audio'|'preview')=>(
     <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={!!busy}
-      onPress={()=>void run(kind)}
+      onPress={()=>void run(kind,file)}
       style={{padding:16,borderRadius:10,borderWidth:1,borderColor:theme.colors.border,
         opacity:busy?.length?0.6:1,minHeight:52,justifyContent:'center'}}>
       <Text style={{color:theme.colors.foreground,fontSize:16,textAlign:'center'}}>{label}</Text>
@@ -59,7 +42,7 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
   if(previewUrl)return <View style={{flex:1,padding:layout.compact?10:18,gap:10,backgroundColor:theme.colors.surface0}}>
     <View style={{flexDirection:'row',alignItems:'center',gap:12}}>
       <Text numberOfLines={1} style={{flex:1,color:theme.colors.foreground,fontSize:14}}>{file.name}</Text>
-      <Pressable accessibilityRole="button" accessibilityLabel="关闭预览" onPress={()=>{operation.current++;setPreviewUrl(null);setBusy(null);}} style={{padding:12}}>
+      <Pressable accessibilityRole="button" accessibilityLabel="关闭预览" onPress={dropPreview} style={{padding:12}}>
         <Text style={{color:theme.colors.foreground}}>关闭预览</Text>
       </Pressable>
     </View>
