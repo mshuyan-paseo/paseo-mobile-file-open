@@ -1,7 +1,7 @@
 {
   "id": "paseo-mobile-file-open",
   "name": "文件打开与试听",
-  "description": "v0.1.0 · 音视频试听、PDF 与视频/文档应用内预览（网页端仅 PDF），以及 iOS 系统分享和其他应用打开。",
+  "description": "v0.1.1 · 音视频试听、PDF 与视频/文档应用内预览（网页端仅 PDF），以及 iOS 系统分享和其他应用打开。",
   "media": [],
   "requirements": {
     "paseo": ">=0.20.3"
