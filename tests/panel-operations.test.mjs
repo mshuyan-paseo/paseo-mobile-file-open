@@ -10,22 +10,65 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function setup({ size = 1024, share = async () => ({ action: 'sharedAction' }), playAudio = async () => {} } = {}) {
+function setup({ size = 1024, extension = 'mp3', share = async () => ({ action: 'sharedAction' }), playAudio = async () => {} } = {}) {
   let state = { ...EMPTY_PANEL_STATE };
   const played = [], shared = [];
   let reads = 0;
   const url = deferred(), bytes = deferred();
   const file = {
-    name: 'a.mp3', extension: 'mp3', size,
+    name: `a.${extension}`, extension, size,
     url: () => url.promise,
     readBytes: () => { reads++; return bytes.promise; },
   };
   const operations = createPanelOperations(
     { get current() { return state; }, set(patch) { state = { ...state, ...patch }; } },
-    () => ({ mime: 'audio/mpeg', playAudio: audio => { played.push(audio); return playAudio(audio); }, share: (content, options) => { shared.push([content, options]); return share(content, options); }, dismissedAction: 'dismissedAction' }),
+    () => ({ playAudio: playAudio && (audio => { played.push(audio); return playAudio(audio); }), share: (content, options) => { shared.push([content, options]); return share(content, options); }, dismissedAction: 'dismissedAction' }),
   );
   return { operations, file, url, bytes, played, shared, state: () => state, reads: () => reads };
 }
+
+/**
+ * One mounted file panel, wired as `client/file-panel.tsx` wires it: a single operations object,
+ * created on the first render, that keeps the dependencies of that render. `show` is a later
+ * render: the host retargets the mounted tab to another file and the panel resets.
+ */
+function mountedPanel({ playAudio = async () => {} } = {}) {
+  let state = { ...EMPTY_PANEL_STATE };
+  const played = [];
+  let file, operations;
+  const view = { get current() { return state; }, set(patch) { state = { ...state, ...patch }; } };
+  return {
+    show({ name, extension }) {
+      file = { name, extension, size: 1024, readBytes: async () => new Uint8Array([1, 2, 3]) };
+      const deps = () => ({ playAudio: playAudio && (audio => { played.push(audio); return playAudio(audio); }), share: null, dismissedAction: undefined });
+      operations ??= createPanelOperations(view, deps);
+      operations.reset();
+    },
+    listen: () => operations.run('audio', file),
+    played,
+    state: () => state,
+  };
+}
+
+test('a mounted panel plays the file it shows now, whatever it showed before', async () => {
+  const panel = mountedPanel();
+  panel.show({ name: 'a.mp3', extension: 'mp3' });
+  await panel.listen();
+  panel.show({ name: 'b.wav', extension: 'wav' });
+  await panel.listen();
+  assert.deepEqual(panel.played.map(audio => audio.mimeType), ['audio/mpeg', 'audio/wav'], 'each file is handed to the audio output with its own MIME type');
+  assert.equal(panel.state().error, '');
+  assert.equal(panel.state().message, '试听结束');
+});
+
+test('a panel that first showed a document can listen once it is retargeted to audio', async () => {
+  const panel = mountedPanel();
+  panel.show({ name: 'a.pdf', extension: 'pdf' });
+  panel.show({ name: 'b.mp3', extension: 'mp3' });
+  await panel.listen();
+  assert.deepEqual(panel.played.map(audio => audio.mimeType), ['audio/mpeg']);
+  assert.equal(panel.state().error, '');
+});
 
 test('a late preview of a previous file never replaces the current one', async () => {
   const { operations, file, url, state } = setup();
@@ -116,6 +159,15 @@ test('failures of the current operation are reported', async () => {
   failing.bytes.resolve(new Uint8Array([0]));
   await pending;
   assert.equal(failing.state().error, '播放已停止。');
+
+  // Nothing is read when the file is not audio or the client has no `playAudio`.
+  for (const blocked of [setup({ extension: 'pdf' }), setup({ playAudio: null })]) {
+    await blocked.operations.run('audio', blocked.file);
+    assert.equal(blocked.state().error, '此格式或当前客户端不支持应用内试听，请使用其他应用打开。');
+    assert.equal(blocked.reads(), 0);
+    assert.deepEqual(blocked.played, []);
+    assert.equal(blocked.state().busy, null);
+  }
 
   const remote = setup();
   const remoteRun = remote.operations.run('preview', { ...remote.file, url: () => Promise.resolve('https://example.com/a.mp3') });

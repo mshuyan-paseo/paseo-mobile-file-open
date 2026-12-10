@@ -19,12 +19,16 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
   const preview=canPreview(candidate,Platform.OS)?candidate:null;
   const nativeShare=Platform.OS==='ios' && typeof Share?.share==='function';
   const deps=():PanelOperationsDeps=>({
-    mime,playAudio,
+    playAudio,
     share:nativeShare?(content,options)=>Share.share(content,options):null,
     dismissedAction:nativeShare?Share.dismissedAction:undefined,
   });
+  // The operations are created once and outlive every render, while the host can retarget this
+  // panel to another file or the `playAudio` prop can change. They therefore read the dependencies
+  // of the current render through a ref, exactly as they read the current state through `view`.
+  const latestDeps=useRef(deps()); latestDeps.current=deps();
   const operations=useRef<ReturnType<typeof createPanelOperations>|null>(null);
-  if(!operations.current)operations.current=createPanelOperations(view.current,deps);
+  if(!operations.current)operations.current=createPanelOperations(view.current,()=>latestDeps.current);
   const {run,reset,dropPreview,invalidate}=operations.current;
   useEffect(()=>{
     reset();
