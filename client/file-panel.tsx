@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, Share, Text, View } from 'react-native';
 import type { PluginFile, PluginFilePanelProps } from '@getpaseo/plugin/client';
-import { useFileUrl } from '@getpaseo/plugin/client';
+import { PluginFileDeletedError, useFileUrl } from '@getpaseo/plugin/client';
 import { DocumentFrame, Loading, ScrollView, useToast } from '@getpaseo/plugin/client/ui';
 import { audioMime, canPreview, formatFileSize, previewKind, type ClientPlatform } from '../shared/file-actions';
 import { createPanelOperations, EMPTY_PANEL_STATE, FILE_DELETED_MESSAGE, type PanelOperationsDeps, type PanelState } from './panel-operations';
@@ -18,12 +18,17 @@ function fontSizeOf(theme: PluginFilePanelProps['theme'], size: 'sm'|'base'|'lg'
 /**
  * Web/desktop PDF: the DocumentFrame renders a PDF iframe directly, so the panel
  * resolves the file URL on mount instead of asking for an extra click. The host
- * `Loading` covers the transfer; a deleted file surfaces through `useFileUrl`.
+ * `Loading` covers the transfer.
+ *
+ * Deletion feedback is deliberately not rendered here: the panel's single
+ * `file.watch` handler owns it, so the user sees one Chinese
+ * `FILE_DELETED_MESSAGE` instead of the SDK's English error plus a duplicate.
  */
 function WebPdfPreview({ file, theme }: { file: PluginFile; theme: PluginFilePanelProps['theme'] }) {
   const state = useFileUrl(file);
   if (state.status === 'loading') return <Loading />;
   if (state.status === 'error') {
+    if (state.error instanceof PluginFileDeletedError) return null;
     return <Text accessibilityRole="alert" selectable style={{ color: theme.colors.statusDanger, fontSize: fontSizeOf(theme, 'sm', 14), padding: 12 }}>{state.error.message}</Text>;
   }
   return <DocumentFrame url={state.url} testID="file-open-preview" />;
@@ -52,16 +57,17 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
   const latestDeps=useRef(deps()); latestDeps.current=deps();
   const operations=useRef<ReturnType<typeof createPanelOperations>|null>(null);
   if(!operations.current)operations.current=createPanelOperations(view.current,()=>latestDeps.current);
-  const {run,reset,dropPreview,dropChangedPreview,handleDeleted,invalidate}=operations.current;
+  const {run,reset,dropPreview,handleChanged,handleDeleted,invalidate}=operations.current;
   useEffect(()=>{
     reset();
     const unwatch=file.watch((event)=>{
-      // A save only retires an open/loading preview; audio and share keep running.
+      // A save only retires an open/loading preview; audio and share keep running,
+      // and the panel still re-reads the new size even with no preview shown.
       if(event.type==='deleted'){
         handleDeleted();
         toastRef.current.show(FILE_DELETED_MESSAGE,{variant:'warning'});
       }else{
-        dropChangedPreview();
+        handleChanged();
       }
     });
     return ()=>{invalidate();unwatch();};
@@ -101,19 +107,19 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
     <View style={{flex:1,minHeight:220,borderWidth:1,borderColor:theme.colors.border}}>
       <DocumentFrame url={previewUrl} testID="file-open-preview" />
     </View>
-    {nativeShare && button(busy==='share'?'正在准备文件…':'使用其他应用打开','share',busy==='share')}
+    {nativeShare && button(busy.share?'正在准备文件…':'使用其他应用打开','share',busy.share)}
     {!!message && <Text style={{color:muted,fontSize:smSize}}>{message}</Text>}
     {!!error && <Text accessibilityRole="alert" selectable style={{color:theme.colors.statusDanger,fontSize:smSize}}>{error}</Text>}
   </View>;
   return <ScrollView style={{flex:1,backgroundColor:theme.colors.surface0}} contentContainerStyle={{padding:layout.compact?18:28,gap:16}}>
     <Text selectable style={{color:theme.colors.foreground,fontSize:lgSize,fontWeight:'600'}}>{file.name}</Text>
     <Text style={{color:muted,fontSize:baseSize}}>{formatFileSize(file.size)}</Text>
-    {preview && button(busy==='preview'?'正在准备预览…':(preview==='document'?'尝试在 Paseo 内预览':'在 Paseo 内预览'),'preview',busy==='preview'||busy==='audio')}
-    {mime && playAudio && button(busy==='audio'?'正在读取或播放…':'在 Paseo 内试听','audio',busy==='audio'||busy==='preview')}
+    {preview && button(busy.preview?'正在准备预览…':(preview==='document'?'尝试在 Paseo 内预览':'在 Paseo 内预览'),'preview',busy.preview||busy.audio)}
+    {mime && playAudio && button(busy.audio?'正在读取或播放…':'在 Paseo 内试听','audio',busy.audio||busy.preview)}
     {preview && <Text style={{color:muted,fontSize:baseSize,lineHeight:22}}>如果当前设备无法显示此格式，可使用其他应用打开。</Text>}
     {nativeShare && <>
       <Text style={{color:muted,fontSize:baseSize,lineHeight:22}}>使用 iOS 系统菜单选择兼容应用，或选择“存储到文件”。</Text>
-      {button(busy==='share'?'正在准备文件…':'使用其他应用打开','share',busy==='share')}
+      {button(busy.share?'正在准备文件…':'使用其他应用打开','share',busy.share)}
     </>}
     {!nativeShare && <Text style={{color:muted,fontSize:baseSize,lineHeight:22}}>
       {Platform.OS==='ios'?'当前客户端未提供系统分享入口，请更新 Paseo 后重试。':'可从文件菜单下载后，用本机应用打开。'}

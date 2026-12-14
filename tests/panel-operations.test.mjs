@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createPanelOperations, EMPTY_PANEL_STATE } from '../client/panel-operations.ts';
+import { createPanelOperations, EMPTY_PANEL_STATE, FILE_DELETED_MESSAGE } from '../client/panel-operations.ts';
 
 /** A promise resolved by the test, to let a result arrive after its operation was superseded. */
 function deferred() {
   let resolve, reject;
   const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
+}
+
+const IDLE_BUSY = { share: false, audio: false, preview: false };
+function assertIdle(state, message = 'no operation is running') {
+  assert.deepEqual(state.busy, IDLE_BUSY, message);
 }
 
 function setup({ size = 1024, extension = 'mp3', share = async () => ({ action: 'sharedAction' }), playAudio = async () => {} } = {}) {
@@ -73,7 +78,7 @@ test('a panel that first showed a document can listen once it is retargeted to a
 test('a late preview of a previous file never replaces the current one', async () => {
   const { operations, file, url, state } = setup();
   const first = operations.run('preview', file);
-  assert.equal(state().busy, 'preview');
+  assert.equal(state().busy.preview, true);
   // The user switches to another file, whose preview answers first.
   operations.reset();
   assert.deepEqual(state(), EMPTY_PANEL_STATE, 'a new file starts from a clean panel');
@@ -83,14 +88,14 @@ test('a late preview of a previous file never replaces the current one', async (
   url.resolve('file:///old.mp3');
   await first;
   assert.equal(state().previewUrl, 'file:///new.mp4', 'the stale result is dropped');
-  assert.equal(state().busy, null);
+  assertIdle(state());
 });
 
 test('closing the preview while its file is still loading leaves it closed', async () => {
   const { operations, file, url, state } = setup();
   const pending = operations.run('preview', file);
   operations.dropPreview();
-  assert.equal(state().busy, null);
+  assertIdle(state());
   url.resolve('file:///a.mp3');
   await pending;
   assert.equal(state().previewUrl, null, 'a closed preview is not reopened by the late URL');
@@ -113,7 +118,7 @@ test('unmounting drops results without touching state', async () => {
   url.resolve('file:///a.mp3');
   await pending;
   assert.equal(state().previewUrl, null);
-  assert.equal(state().busy, 'preview', 'an unmounted panel is not re-rendered');
+  assert.equal(state().busy.preview, true, 'an unmounted panel is not re-rendered');
 });
 
 test('an error from a superseded operation is not shown', async () => {
@@ -131,7 +136,7 @@ test('results of the current operation are applied', async () => {
   preview.url.resolve('file:///a.mp3');
   await previewRun;
   assert.equal(preview.state().previewUrl, 'file:///a.mp3');
-  assert.equal(preview.state().busy, null);
+  assertIdle(preview.state());
 
   const audio = setup();
   const audioRun = audio.operations.run('audio', audio.file);
@@ -139,7 +144,7 @@ test('results of the current operation are applied', async () => {
   await audioRun;
   assert.deepEqual(audio.played, [{ base64: Buffer.from(new Uint8Array([255, 254, 253])).toString('base64'), mimeType: 'audio/mpeg' }]);
   assert.equal(audio.state().message, '试听结束');
-  assert.equal(audio.state().busy, null);
+  assertIdle(audio.state());
 
   const shared = setup({ share: async () => ({ action: 'dismissedAction' }) });
   await shared.operations.run('share', { ...shared.file, url: () => Promise.resolve('file:///a.mp3') });
@@ -152,7 +157,7 @@ test('failures of the current operation are reported', async () => {
   await large.operations.run('audio', large.file);
   assert.equal(large.state().error, '音频 12.00 MB，超过 10.00 MB 的应用内试听上限，请使用“其他应用打开”试听。');
   assert.equal(large.reads(), 0, 'the size limit is checked before anything is read');
-  assert.equal(large.state().busy, null);
+  assertIdle(large.state());
 
   const failing = setup({ playAudio: async () => { throw new Error('Playback stopped'); } });
   const pending = failing.operations.run('audio', failing.file);
@@ -166,7 +171,7 @@ test('failures of the current operation are reported', async () => {
     assert.equal(blocked.state().error, '此格式或当前客户端不支持应用内试听，请使用其他应用打开。');
     assert.equal(blocked.reads(), 0);
     assert.deepEqual(blocked.played, []);
-    assert.equal(blocked.state().busy, null);
+    assertIdle(blocked.state());
   }
 
   const remote = setup();
@@ -185,7 +190,7 @@ test('a disk change retires only an open or loading preview', async () => {
   const pending = loading.operations.run('preview', loading.file);
   loading.operations.dropChangedPreview();
   assert.equal(loading.state().previewUrl, null);
-  assert.equal(loading.state().busy, null, 'a loading preview is cancelled');
+  assertIdle(loading.state(), 'a loading preview is cancelled');
   loading.url.resolve('file:///late.mp3');
   await pending;
   assert.equal(loading.state().previewUrl, null, 'its late URL never reopens it');
@@ -205,12 +210,12 @@ test('a disk change never unlocks a running audio preview', async () => {
   const pending = operations.run('audio', file);
   bytes.resolve(new Uint8Array([1, 2, 3]));
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(state().busy, 'audio');
+  assert.equal(state().busy.audio, true);
   operations.dropChangedPreview();
-  assert.equal(state().busy, 'audio', 'an unrelated save leaves the audio operation exclusive');
+  assert.equal(state().busy.audio, true, 'an unrelated save leaves the audio operation exclusive');
   gate.resolve();
   await pending;
-  assert.equal(state().busy, null);
+  assertIdle(state());
   assert.equal(state().message, '试听结束');
 });
 
@@ -221,7 +226,7 @@ test('a deletion clears the preview and reports the missing file', async () => {
   await pending;
   operations.handleDeleted();
   assert.equal(state().previewUrl, null);
-  assert.equal(state().busy, null);
+  assertIdle(state());
   assert.equal(state().error, '');
   assert.equal(state().message, '文件已被删除或移动。');
 });
@@ -236,13 +241,15 @@ test('the share sheet is not locked by a running audio preview', async () => {
   const audio = operations.run('audio', file);
   bytes.resolve(new Uint8Array([1]));
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(state().busy, 'audio');
+  assert.equal(state().busy.audio, true);
+  assert.equal(state().busy.share, false);
   await operations.run('share', { ...file, url: () => Promise.resolve('file:///a.mp3') });
   assert.deepEqual(shared, ['shared'], 'share runs while audio is still playing');
-  assert.equal(state().busy, 'audio', 'the audio state survives the share switch');
+  assert.equal(state().busy.audio, true, 'the audio state survives the share switch');
+  assert.equal(state().busy.share, false, 'the finished share never hides the audio state');
   gate.resolve();
   await audio;
-  assert.equal(state().busy, null);
+  assertIdle(state());
   assert.equal(state().message, '试听结束');
 });
 
@@ -253,4 +260,89 @@ test('exactly 10 MB of audio is still previewable', async () => {
   await pending;
   assert.equal(atLimit.state().error, '');
   assert.deepEqual(atLimit.played.map(audio => audio.mimeType), ['audio/mpeg']);
+});
+
+test('share and preview keep independent busy flags and results', async () => {
+  const shareGate = deferred(), previewUrl = deferred();
+  const { operations, file, state } = setup({ share: () => shareGate.promise });
+  const shareRun = operations.run('share', { ...file, url: () => Promise.resolve('file:///a.mp3') });
+  const previewRun = operations.run('preview', { ...file, url: () => previewUrl.promise });
+  assert.deepEqual(state().busy, { share: true, audio: false, preview: true });
+  previewUrl.resolve('file:///a.pdf');
+  await previewRun;
+  assert.equal(state().previewUrl, 'file:///a.pdf');
+  assert.deepEqual(state().busy, { share: true, audio: false, preview: false }, 'finishing the preview never clears the share flag');
+  shareGate.resolve({ action: 'dismissedAction' });
+  await shareRun;
+  assertIdle(state());
+  assert.equal(state().message, '已取消分享');
+});
+
+test('closing the preview does not cancel a running share', async () => {
+  const shareGate = deferred();
+  const { operations, file, state } = setup({ share: () => shareGate.promise });
+  const shareRun = operations.run('share', { ...file, url: () => Promise.resolve('file:///a.mp3') });
+  const previewRun = operations.run('preview', { ...file, url: () => Promise.resolve('file:///a.pdf') });
+  await previewRun;
+  assert.equal(state().previewUrl, 'file:///a.pdf');
+  operations.dropPreview();
+  assert.equal(state().previewUrl, null);
+  assert.equal(state().busy.share, true, 'the share is still running');
+  assert.deepEqual(state().busy, { share: true, audio: false, preview: false });
+  shareGate.resolve({ action: 'sharedAction' });
+  await shareRun;
+  assertIdle(state());
+  assert.equal(state().message, '系统分享菜单已关闭');
+});
+
+test('a disk change retires a loading preview while a share runs, without touching the share', async () => {
+  const shareGate = deferred();
+  const { operations, file, url, state } = setup({ share: () => shareGate.promise });
+  const shareRun = operations.run('share', { ...file, url: () => Promise.resolve('file:///a.mp3') });
+  const previewRun = operations.run('preview', file);
+  assert.equal(state().busy.preview, true);
+  operations.dropChangedPreview();
+  assert.equal(state().busy.preview, false);
+  assert.equal(state().busy.share, true, 'the share keeps running');
+  url.resolve('file:///late.pdf');
+  await previewRun;
+  assert.equal(state().previewUrl, null, 'the stale preview never reopens');
+  shareGate.resolve({ action: 'sharedAction' });
+  await shareRun;
+  assertIdle(state());
+});
+
+test('a changed file clears a stale deletion notice, retires the frame and bumps statRevision', async () => {
+  const open = setup();
+  open.operations.handleDeleted();
+  assert.equal(open.state().message, FILE_DELETED_MESSAGE);
+  assert.equal(open.state().statRevision, 0);
+  open.operations.handleChanged();
+  assert.equal(open.state().message, '', 'the leftover deletion notice is cleared');
+  assert.equal(open.state().error, '');
+  assert.equal(open.state().statRevision, 1, 'statRevision forces a re-render of file.size');
+  assertIdle(open.state());
+
+  const shown = setup();
+  const pending = shown.operations.run('preview', shown.file);
+  shown.url.resolve('file:///a.pdf');
+  await pending;
+  assert.equal(shown.state().previewUrl, 'file:///a.pdf');
+  shown.operations.handleChanged();
+  assert.equal(shown.state().previewUrl, null, 'a saved file retires the stale frame');
+  assert.equal(shown.state().statRevision, 1);
+  assertIdle(shown.state());
+
+  const audioGate = deferred();
+  const audio = setup({ size: 512, playAudio: () => audioGate.promise });
+  const audioRun = audio.operations.run('audio', audio.file);
+  audio.bytes.resolve(new Uint8Array([1]));
+  await new Promise(resolve => setImmediate(resolve));
+  audio.operations.handleChanged();
+  assert.equal(audio.state().busy.audio, true, 'a disk change never unlocks a running audio preview');
+  assert.equal(audio.state().statRevision, 1);
+  audioGate.resolve();
+  await audioRun;
+  assertIdle(audio.state());
+  assert.equal(audio.state().message, '试听结束');
 });

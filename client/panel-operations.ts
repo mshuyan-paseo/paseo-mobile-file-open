@@ -2,8 +2,16 @@ import type { PluginFile } from '@getpaseo/plugin/client';
 import { AUDIO_PREVIEW_LIMIT_BYTES, audioMime, formatFileSize, playbackErrorMessage, previewLocalFile, shareOnIOS, toBase64 } from '../shared/file-actions.ts';
 
 export type AudioSource = { base64: string; mimeType: string };
-export type PanelState = { busy: string | null; error: string; message: string; previewUrl: string | null };
+/** One independent flag per operation: a running share never masks an audio preview. */
 export type Operation = 'share' | 'audio' | 'preview';
+export type PanelState = {
+  busy: Record<Operation, boolean>;
+  error: string;
+  message: string;
+  previewUrl: string | null;
+  /** Bumped on a disk change so the panel re-renders the host's latest stat fields. */
+  statRevision: number;
+};
 const OPERATIONS: readonly Operation[] = ['share', 'audio', 'preview'];
 export const FILE_DELETED_MESSAGE = '文件已被删除或移动。';
 /**
@@ -19,7 +27,13 @@ export type PanelOperationsDeps = {
   dismissedAction: unknown;
 };
 
-export const EMPTY_PANEL_STATE: PanelState = { busy: null, error: '', message: '', previewUrl: null };
+export const EMPTY_PANEL_STATE: PanelState = {
+  busy: { share: false, audio: false, preview: false },
+  error: '',
+  message: '',
+  previewUrl: null,
+  statRevision: 0,
+};
 
 /**
  * The file panel's asynchronous operations, kept outside the component so their
@@ -28,9 +42,10 @@ export const EMPTY_PANEL_STATE: PanelState = { busy: null, error: '', message: '
  * Each operation carries its own serial number: a result that arrives after its
  * own operation was superseded (file switch, closed preview, unmount) is
  * dropped, while a running share never cancels a running audio preview or the
- * other way around. `reset`, `dropPreview`, `dropChangedPreview`, `handleDeleted`
- * and `invalidate` supersede every operation, because the panel is no longer
- * describing the same file state.
+ * other way around. `reset`, `handleDeleted` and `invalidate` supersede every
+ * operation because the panel no longer describes the same file state;
+ * `dropPreview` and `dropChangedPreview` retire only the preview, so closing a
+ * frame never kills an in-flight share or audio preview.
  */
 export function createPanelOperations(
   view: { current: PanelState; set(patch: Partial<PanelState>): void },
@@ -38,6 +53,10 @@ export function createPanelOperations(
 ) {
   const serials: Record<Operation, number> = { share: 0, audio: 0, preview: 0 };
   const activeOps = new Set<Operation>();
+  /** The public busy map for the current in-flight set (never shared/mutated in place). */
+  function busyState(): Record<Operation, boolean> {
+    return { share: activeOps.has('share'), audio: activeOps.has('audio'), preview: activeOps.has('preview') };
+  }
   /** Supersede every in-flight operation and forget what they were doing. */
   function supersedeAll(): void {
     for (const operation of OPERATIONS) serials[operation]++;
@@ -45,8 +64,16 @@ export function createPanelOperations(
   }
   /** Another file is shown (or the panel remounts): nothing in flight may update it. */
   function reset(): void { supersedeAll(); view.set(EMPTY_PANEL_STATE); }
-  /** The user closed the preview: drop it and let a pending preview URL arrive unnoticed. */
-  function dropPreview(): void { supersedeAll(); view.set({ previewUrl: null, busy: null }); }
+  /**
+   * The user closed the preview: drop that frame and let a pending preview URL
+   * arrive unnoticed. A running share or audio preview is untouched — closing
+   * the preview must not cancel an unrelated operation.
+   */
+  function dropPreview(): void {
+    serials.preview++;
+    activeOps.delete('preview');
+    view.set({ previewUrl: null, busy: busyState() });
+  }
   /**
    * The file changed on disk. Only an open or loading preview is stale; a
    * running audio preview or share is untouched, so its state is never unlocked
@@ -54,11 +81,30 @@ export function createPanelOperations(
    */
   function dropChangedPreview(): void {
     const state = view.current;
-    if (state.previewUrl === null && state.busy !== 'preview') return;
+    if (state.previewUrl === null && !activeOps.has('preview')) return;
     serials.preview++;
     activeOps.delete('preview');
-    const nextBusy = OPERATIONS.find((operation) => activeOps.has(operation)) ?? null;
-    view.set({ previewUrl: null, busy: nextBusy });
+    view.set({ previewUrl: null, busy: busyState() });
+  }
+  /**
+   * The file changed on disk: retire a stale preview, clear a leftover deletion
+   * notice (the file exists again), and bump `statRevision` so the panel
+   * re-renders the host's updated size/name — whether a preview is shown or not.
+   */
+  function handleChanged(): void {
+    const state = view.current;
+    const retirePreview = state.previewUrl !== null || activeOps.has('preview');
+    if (retirePreview) {
+      serials.preview++;
+      activeOps.delete('preview');
+    }
+    view.set({
+      ...(retirePreview ? { previewUrl: null } : {}),
+      busy: busyState(),
+      error: '',
+      message: '',
+      statRevision: state.statRevision + 1,
+    });
   }
   /**
    * The file was deleted or moved. Any preview and in-flight operation is no
@@ -66,7 +112,7 @@ export function createPanelOperations(
    */
   function handleDeleted(): void {
     supersedeAll();
-    view.set({ previewUrl: null, busy: null, error: '', message: FILE_DELETED_MESSAGE });
+    view.set({ previewUrl: null, busy: busyState(), error: '', message: FILE_DELETED_MESSAGE });
   }
   /** Unmount: results of running operations are no longer shown. */
   function invalidate(): void { supersedeAll(); }
@@ -84,7 +130,7 @@ export function createPanelOperations(
     const mine = ++serials[kind];
     const active = () => serials[kind] === mine;
     activeOps.add(kind);
-    view.set({ error: '', message: '', busy: kind });
+    view.set({ error: '', message: '', busy: busyState() });
     try {
       if (kind === 'preview') {
         const url = await previewLocalFile(file);
@@ -115,9 +161,8 @@ export function createPanelOperations(
         return;
       }
       activeOps.delete(kind);
-      const nextBusy = OPERATIONS.find((operation) => activeOps.has(operation)) ?? null;
-      view.set({ busy: nextBusy });
+      view.set({ busy: busyState() });
     }
   }
-  return { run, reset, dropPreview, dropChangedPreview, handleDeleted, invalidate };
+  return { run, reset, dropPreview, dropChangedPreview, handleChanged, handleDeleted, invalidate };
 }
