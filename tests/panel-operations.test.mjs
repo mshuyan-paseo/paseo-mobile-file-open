@@ -148,9 +148,9 @@ test('results of the current operation are applied', async () => {
 });
 
 test('failures of the current operation are reported', async () => {
-  const large = setup({ size: 21 * 1024 * 1024 });
+  const large = setup({ size: 12 * 1024 * 1024 });
   await large.operations.run('audio', large.file);
-  assert.equal(large.state().error, '文件较大，请使用其他应用打开。');
+  assert.equal(large.state().error, '音频 12.00 MB，超过 10.00 MB 的应用内试听上限，请使用“其他应用打开”试听。');
   assert.equal(large.reads(), 0, 'the size limit is checked before anything is read');
   assert.equal(large.state().busy, null);
 
@@ -174,4 +174,83 @@ test('failures of the current operation are reported', async () => {
   assert.equal(await remote.operations.run('audio', remote.file), undefined, 'a second operation waits while one is busy');
   await remoteRun;
   assert.equal(remote.state().error, '没有取得此设备上的预览文件，请重新打开后重试。');
+});
+
+test('a disk change retires only an open or loading preview', async () => {
+  const idle = setup();
+  idle.operations.dropChangedPreview();
+  assert.deepEqual(idle.state(), EMPTY_PANEL_STATE, 'nothing is touched when no preview is shown');
+
+  const loading = setup();
+  const pending = loading.operations.run('preview', loading.file);
+  loading.operations.dropChangedPreview();
+  assert.equal(loading.state().previewUrl, null);
+  assert.equal(loading.state().busy, null, 'a loading preview is cancelled');
+  loading.url.resolve('file:///late.mp3');
+  await pending;
+  assert.equal(loading.state().previewUrl, null, 'its late URL never reopens it');
+
+  const open = setup();
+  const shown = open.operations.run('preview', open.file);
+  open.url.resolve('file:///a.pdf');
+  await shown;
+  assert.equal(open.state().previewUrl, 'file:///a.pdf');
+  open.operations.dropChangedPreview();
+  assert.equal(open.state().previewUrl, null, 'a saved file retires the stale frame');
+});
+
+test('a disk change never unlocks a running audio preview', async () => {
+  const gate = deferred();
+  const { operations, file, bytes, state } = setup({ playAudio: () => gate.promise });
+  const pending = operations.run('audio', file);
+  bytes.resolve(new Uint8Array([1, 2, 3]));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(state().busy, 'audio');
+  operations.dropChangedPreview();
+  assert.equal(state().busy, 'audio', 'an unrelated save leaves the audio operation exclusive');
+  gate.resolve();
+  await pending;
+  assert.equal(state().busy, null);
+  assert.equal(state().message, '试听结束');
+});
+
+test('a deletion clears the preview and reports the missing file', async () => {
+  const { operations, file, url, state } = setup();
+  const pending = operations.run('preview', file);
+  url.resolve('file:///a.pdf');
+  await pending;
+  operations.handleDeleted();
+  assert.equal(state().previewUrl, null);
+  assert.equal(state().busy, null);
+  assert.equal(state().error, '');
+  assert.equal(state().message, '文件已被删除或移动。');
+});
+
+test('the share sheet is not locked by a running audio preview', async () => {
+  const gate = deferred();
+  const shared = [];
+  const { operations, file, bytes, state } = setup({
+    playAudio: () => gate.promise,
+    share: async () => { shared.push('shared'); return { action: 'sharedAction' }; },
+  });
+  const audio = operations.run('audio', file);
+  bytes.resolve(new Uint8Array([1]));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(state().busy, 'audio');
+  await operations.run('share', { ...file, url: () => Promise.resolve('file:///a.mp3') });
+  assert.deepEqual(shared, ['shared'], 'share runs while audio is still playing');
+  assert.equal(state().busy, 'audio', 'the audio state survives the share switch');
+  gate.resolve();
+  await audio;
+  assert.equal(state().busy, null);
+  assert.equal(state().message, '试听结束');
+});
+
+test('exactly 10 MB of audio is still previewable', async () => {
+  const atLimit = setup({ size: 10 * 1024 * 1024 });
+  const pending = atLimit.operations.run('audio', atLimit.file);
+  atLimit.bytes.resolve(new Uint8Array([9]));
+  await pending;
+  assert.equal(atLimit.state().error, '');
+  assert.deepEqual(atLimit.played.map(audio => audio.mimeType), ['audio/mpeg']);
 });

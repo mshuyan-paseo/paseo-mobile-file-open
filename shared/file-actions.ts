@@ -55,7 +55,14 @@ export function previewKind(extension:string):PreviewKind|null{
 }
 
 /** The client platforms Paseo runs on; the first value is the browser build. */
-export type ClientPlatform='web'|'ios'|'android'|'macos'|'windows'|'linux';
+export type ClientPlatform='web'|'ios'|'android';
+
+/**
+ * Largest file the in-app listen button will decode. Above it the bytes would
+ * have to cross the relay and sit in memory as base64, so the panel points the
+ * user at “其他应用打开” instead.
+ */
+export const AUDIO_PREVIEW_LIMIT_BYTES = 10 * 1024 * 1024;
 
 /**
  * Whether a client can show `kind` in Paseo's DocumentFrame.
@@ -76,7 +83,31 @@ export async function previewLocalFile(file:{url():Promise<string>}):Promise<str
   return url;
 }
 
+/**
+ * Base64 of `bytes`, preferring the runtime's native encoder.
+ *
+ * `Uint8Array.prototype.toBase64` (Node 22+/modern browsers) is the fastest;
+ * browsers without it still have `btoa`, which only accepts a binary string, so
+ * the bytes are converted in bounded chunks to keep the argument list small.
+ * `toBase64Portable` is the pure-JS table fallback for neither.
+ */
 export function toBase64(bytes: Uint8Array): string {
+  const native = (bytes as { toBase64?: () => string }).toBase64;
+  if (typeof native === 'function') return native.call(bytes);
+  const btoa = (globalThis as { btoa?: (data: string) => string }).btoa;
+  if (typeof btoa === 'function') {
+    const CHUNK = 0x8000;
+    const parts: string[] = [];
+    for (let offset = 0; offset < bytes.length; offset += CHUNK) {
+      parts.push(String.fromCharCode(...bytes.subarray(offset, offset + CHUNK)));
+    }
+    return btoa(parts.join(''));
+  }
+  return toBase64Portable(bytes);
+}
+
+/** Pure-JS base64 fallback with an explicit alphabet; no dependency on the host. */
+export function toBase64Portable(bytes: Uint8Array): string {
   const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   const chunks: string[]=[];
   let chunk='';
@@ -89,6 +120,15 @@ export function toBase64(bytes: Uint8Array): string {
   }
   chunks.push(chunk);
   return chunks.join('');
+}
+
+/** Human file size in B / KB / MB, the unit the panel and toasts show. */
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '未知大小';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  return `${(kb / 1024).toFixed(2)} MB`;
 }
 
 type LocalFile = { name:string; url():Promise<string> };

@@ -1,22 +1,45 @@
 import { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, Share, Text, View } from 'react-native';
-import type { PluginFilePanelProps } from '@getpaseo/plugin/client';
-import { DocumentFrame, ScrollView } from '@getpaseo/plugin/client/ui';
-import { audioMime, canPreview, previewKind } from '../shared/file-actions';
-import { createPanelOperations, EMPTY_PANEL_STATE, type PanelOperationsDeps, type PanelState } from './panel-operations';
+import type { PluginFile, PluginFilePanelProps } from '@getpaseo/plugin/client';
+import { useFileUrl } from '@getpaseo/plugin/client';
+import { DocumentFrame, Loading, ScrollView, useToast } from '@getpaseo/plugin/client/ui';
+import { audioMime, canPreview, formatFileSize, previewKind, type ClientPlatform } from '../shared/file-actions';
+import { createPanelOperations, EMPTY_PANEL_STATE, FILE_DELETED_MESSAGE, type PanelOperationsDeps, type PanelState } from './panel-operations';
 
 /** Null when the client has no `playAudio`, which hides the listen button. */
 type Props=PluginFilePanelProps & {playAudio:((audio:{base64:string;mimeType:string})=>Promise<void>)|null};
 
+/** Theme font size with a numeric fallback for hosts without `theme.fontSize`. */
+function fontSizeOf(theme: PluginFilePanelProps['theme'], size: 'sm'|'base'|'lg', fallback: number): number {
+  const value = theme.fontSize?.[size];
+  return typeof value === 'number' ? value : fallback;
+}
+
+/**
+ * Web/desktop PDF: the DocumentFrame renders a PDF iframe directly, so the panel
+ * resolves the file URL on mount instead of asking for an extra click. The host
+ * `Loading` covers the transfer; a deleted file surfaces through `useFileUrl`.
+ */
+function WebPdfPreview({ file, theme }: { file: PluginFile; theme: PluginFilePanelProps['theme'] }) {
+  const state = useFileUrl(file);
+  if (state.status === 'loading') return <Loading />;
+  if (state.status === 'error') {
+    return <Text accessibilityRole="alert" selectable style={{ color: theme.colors.statusDanger, fontSize: fontSizeOf(theme, 'sm', 14), padding: 12 }}>{state.error.message}</Text>;
+  }
+  return <DocumentFrame url={state.url} testID="file-open-preview" />;
+}
+
 export function FilePanel({file,theme,layout,playAudio}:Props){
   const [state,setState]=useState<PanelState>(EMPTY_PANEL_STATE);
   const {busy,error,message,previewUrl}=state;
+  const toast=useToast();
+  const toastRef=useRef(toast); toastRef.current=toast;
   // Latest state for the operations, which run outside React's render.
   const view=useRef({current:state,set:(patch:Partial<PanelState>)=>setState(previous=>({...previous,...patch}))}); view.current.current=state;
   const mime=audioMime(file.extension);
   // The web DocumentFrame cannot initialize video, image or office documents; see canPreview.
   const candidate=previewKind(file.extension);
-  const preview=canPreview(candidate,Platform.OS)?candidate:null;
+  const preview=canPreview(candidate,Platform.OS as ClientPlatform)?candidate:null;
   const nativeShare=Platform.OS==='ios' && typeof Share?.share==='function';
   const deps=():PanelOperationsDeps=>({
     playAudio,
@@ -29,47 +52,73 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
   const latestDeps=useRef(deps()); latestDeps.current=deps();
   const operations=useRef<ReturnType<typeof createPanelOperations>|null>(null);
   if(!operations.current)operations.current=createPanelOperations(view.current,()=>latestDeps.current);
-  const {run,reset,dropPreview,invalidate}=operations.current;
+  const {run,reset,dropPreview,dropChangedPreview,handleDeleted,invalidate}=operations.current;
   useEffect(()=>{
     reset();
-    const unwatch=file.watch(dropPreview);
+    const unwatch=file.watch((event)=>{
+      // A save only retires an open/loading preview; audio and share keep running.
+      if(event.type==='deleted'){
+        handleDeleted();
+        toastRef.current.show(FILE_DELETED_MESSAGE,{variant:'warning'});
+      }else{
+        dropChangedPreview();
+      }
+    });
     return ()=>{invalidate();unwatch();};
   },[file]);
-  const button=(label:string,kind:'share'|'audio'|'preview')=>(
-    <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={!!busy}
+  const baseSize=fontSizeOf(theme,'base',14);
+  const lgSize=fontSizeOf(theme,'lg',18);
+  const smSize=fontSizeOf(theme,'sm',13);
+  const muted=theme.colors.foregroundMuted;
+  const button=(label:string,kind:'share'|'audio'|'preview',disabled=false)=>(
+    <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled}
       onPress={()=>void run(kind,file)}
       style={{padding:16,borderRadius:10,borderWidth:1,borderColor:theme.colors.border,
-        opacity:busy?.length?0.6:1,minHeight:52,justifyContent:'center'}}>
-      <Text style={{color:theme.colors.foreground,fontSize:16,textAlign:'center'}}>{label}</Text>
+        opacity:disabled?0.6:1,minHeight:52,justifyContent:'center'}}>
+      <Text style={{color:theme.colors.foreground,fontSize:fontSizeOf(theme,'lg',16),textAlign:'center'}}>{label}</Text>
     </Pressable>
   );
+  // Web/desktop PDF renders straight away; mobile video, large audio and Office
+  // documents keep the click-to-load path so no relay traffic starts unasked.
+  if(Platform.OS==='web'&&preview==='pdf'){
+    return <View style={{flex:1,padding:layout.compact?10:18,gap:10,backgroundColor:theme.colors.surface0}}>
+      <Text numberOfLines={1} selectable style={{color:theme.colors.foreground,fontSize:lgSize}}>{file.name}</Text>
+      <Text style={{color:muted,fontSize:smSize}}>{formatFileSize(file.size)}</Text>
+      <View style={{flex:1,minHeight:220,borderWidth:1,borderColor:theme.colors.border}}>
+        <WebPdfPreview file={file} theme={theme} />
+      </View>
+      {!!message && <Text style={{color:muted,fontSize:smSize}}>{message}</Text>}
+      {!!error && <Text accessibilityRole="alert" selectable style={{color:theme.colors.statusDanger,fontSize:smSize}}>{error}</Text>}
+    </View>;
+  }
   if(previewUrl)return <View style={{flex:1,padding:layout.compact?10:18,gap:10,backgroundColor:theme.colors.surface0}}>
     <View style={{flexDirection:'row',alignItems:'center',gap:12}}>
-      <Text numberOfLines={1} style={{flex:1,color:theme.colors.foreground,fontSize:14}}>{file.name}</Text>
+      <Text numberOfLines={1} style={{flex:1,color:theme.colors.foreground,fontSize:baseSize}}>{file.name}</Text>
       <Pressable accessibilityRole="button" accessibilityLabel="关闭预览" onPress={dropPreview} style={{padding:12}}>
-        <Text style={{color:theme.colors.foreground}}>关闭预览</Text>
+        <Text style={{color:theme.colors.foreground,fontSize:baseSize}}>关闭预览</Text>
       </Pressable>
     </View>
     <View style={{flex:1,minHeight:220,borderWidth:1,borderColor:theme.colors.border}}>
       <DocumentFrame url={previewUrl} testID="file-open-preview" />
     </View>
-    {nativeShare && button(busy==='share'?'正在准备文件…':'使用其他应用打开','share')}
-    {!!error && <Text accessibilityRole="alert" selectable style={{color:theme.colors.statusDanger}}>{error}</Text>}
+    {nativeShare && button(busy==='share'?'正在准备文件…':'使用其他应用打开','share',busy==='share')}
+    {!!message && <Text style={{color:muted,fontSize:smSize}}>{message}</Text>}
+    {!!error && <Text accessibilityRole="alert" selectable style={{color:theme.colors.statusDanger,fontSize:smSize}}>{error}</Text>}
   </View>;
   return <ScrollView style={{flex:1,backgroundColor:theme.colors.surface0}} contentContainerStyle={{padding:layout.compact?18:28,gap:16}}>
-    <Text selectable style={{color:theme.colors.foreground,fontSize:18,fontWeight:'600'}}>{file.name}</Text>
-    <Text style={{color:theme.colors.foreground,fontSize:14}}>{(file.size/1024/1024).toFixed(2)} MB</Text>
-    {preview && button(busy==='preview'?'正在准备预览…':(preview==='document'?'尝试在 Paseo 内预览':'在 Paseo 内预览'),'preview')}
-    {mime && playAudio && button(busy==='audio'?'正在读取或播放…':'在 Paseo 内试听','audio')}
-    {preview && <Text style={{color:theme.colors.foreground,fontSize:14,lineHeight:22}}>如果当前设备无法显示此格式，可使用其他应用打开。</Text>}
+    <Text selectable style={{color:theme.colors.foreground,fontSize:lgSize,fontWeight:'600'}}>{file.name}</Text>
+    <Text style={{color:muted,fontSize:baseSize}}>{formatFileSize(file.size)}</Text>
+    {preview && button(busy==='preview'?'正在准备预览…':(preview==='document'?'尝试在 Paseo 内预览':'在 Paseo 内预览'),'preview',busy==='preview'||busy==='audio')}
+    {mime && playAudio && button(busy==='audio'?'正在读取或播放…':'在 Paseo 内试听','audio',busy==='audio'||busy==='preview')}
+    {preview && <Text style={{color:muted,fontSize:baseSize,lineHeight:22}}>如果当前设备无法显示此格式，可使用其他应用打开。</Text>}
     {nativeShare && <>
-      <Text style={{color:theme.colors.foreground,fontSize:14,lineHeight:22}}>使用 iOS 系统菜单选择兼容应用，或选择“存储到文件”。</Text>
-      {button(busy==='share'?'正在准备文件…':'使用其他应用打开','share')}
+      <Text style={{color:muted,fontSize:baseSize,lineHeight:22}}>使用 iOS 系统菜单选择兼容应用，或选择“存储到文件”。</Text>
+      {button(busy==='share'?'正在准备文件…':'使用其他应用打开','share',busy==='share')}
     </>}
-    {!nativeShare && <Text style={{color:theme.colors.foreground,fontSize:14,lineHeight:22}}>
+    {!nativeShare && <Text style={{color:muted,fontSize:baseSize,lineHeight:22}}>
       {Platform.OS==='ios'?'当前客户端未提供系统分享入口，请更新 Paseo 后重试。':'可从文件菜单下载后，用本机应用打开。'}
     </Text>}
-    {!!message && <Text style={{color:theme.colors.foreground}}>{message}</Text>}
-    {!!error && <Text accessibilityRole="alert" selectable style={{color:theme.colors.statusDanger}}>{error}</Text>}
+    {!!message && <Text style={{color:theme.colors.foreground,fontSize:baseSize}}>{message}</Text>}
+    {!!error && <Text accessibilityRole="alert" selectable style={{color:theme.colors.statusDanger,fontSize:smSize}}>{error}</Text>}
   </ScrollView>;
 }

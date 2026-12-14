@@ -13,6 +13,8 @@ export default function contribute(client: PluginClientContext) {
   return client.addFilePanel({
     id: 'open-share', title: '预览、试听与打开', icon: 'Share2',
     files: { extensions: handledExtensions(Platform.OS, playAudio !== null) },
+    // >=0.21.2: keep the preview/share buttons usable in a narrow split pane.
+    minWidth: 420,
     Component: (props: PluginFilePanelProps) => <FilePanel {...props} playAudio={playAudio} />,
   });
 }

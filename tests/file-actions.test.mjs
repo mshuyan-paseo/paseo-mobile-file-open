@@ -2,14 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  AUDIO_PREVIEW_LIMIT_BYTES,
   audioMime,
   canPreview,
+  formatFileSize,
   handledExtensions,
   playbackErrorMessage,
   previewKind,
   previewLocalFile,
   shareOnIOS,
   toBase64,
+  toBase64Portable,
 } from '../shared/file-actions.ts';
 
 test('toBase64 matches Node for every padding length and large chunked input', () => {
@@ -19,6 +22,25 @@ test('toBase64 matches Node for every padding length and large chunked input', (
   }
   const large = Uint8Array.from({ length: 100_003 }, (_, i) => (i * 31 + 7) & 255);
   assert.equal(toBase64(large), Buffer.from(large).toString('base64'));
+});
+
+test('the pure-JS base64 fallback is byte-for-byte equivalent', () => {
+  for (const length of [0, 1, 2, 3, 4, 5, 1000, 65_535, 100_003]) {
+    const bytes = Uint8Array.from({ length }, (_, i) => (i * 53 + 11) & 255);
+    assert.equal(toBase64Portable(bytes), Buffer.from(bytes).toString('base64'), `length ${length}`);
+  }
+});
+
+test('file sizes are formatted in B, KB and MB', () => {
+  assert.equal(AUDIO_PREVIEW_LIMIT_BYTES, 10 * 1024 * 1024);
+  assert.equal(formatFileSize(0), '0 B');
+  assert.equal(formatFileSize(512), '512 B');
+  assert.equal(formatFileSize(1024), '1.0 KB');
+  assert.equal(formatFileSize(1536), '1.5 KB');
+  assert.equal(formatFileSize(10 * 1024 * 1024), '10.00 MB');
+  assert.equal(formatFileSize(12.5 * 1024 * 1024), '12.50 MB');
+  assert.equal(formatFileSize(-1), '未知大小');
+  assert.equal(formatFileSize(Number.NaN), '未知大小');
 });
 
 test('audioMime normalizes case and leading dot and rejects non-audio', () => {

@@ -1,9 +1,11 @@
 import type { PluginFile } from '@getpaseo/plugin/client';
-import { audioMime, playbackErrorMessage, previewLocalFile, shareOnIOS, toBase64 } from '../shared/file-actions.ts';
+import { AUDIO_PREVIEW_LIMIT_BYTES, audioMime, formatFileSize, playbackErrorMessage, previewLocalFile, shareOnIOS, toBase64 } from '../shared/file-actions.ts';
 
 export type AudioSource = { base64: string; mimeType: string };
 export type PanelState = { busy: string | null; error: string; message: string; previewUrl: string | null };
 export type Operation = 'share' | 'audio' | 'preview';
+const OPERATIONS: readonly Operation[] = ['share', 'audio', 'preview'];
+export const FILE_DELETED_MESSAGE = '文件已被删除或移动。';
 /**
  * What the operations need from the client. Nothing here may describe the file on show: the
  * operations outlive every render of the panel, which the host can retarget to another file.
@@ -21,28 +23,67 @@ export const EMPTY_PANEL_STATE: PanelState = { busy: null, error: '', message: '
 
 /**
  * The file panel's asynchronous operations, kept outside the component so their
- * ordering can be tested without a renderer. Every operation carries a serial
- * number; `reset`, `dropPreview` and `invalidate` move it on, so a result that
- * arrives after its operation was superseded (file switch, closed preview,
- * unmount) is dropped instead of overwriting the current state.
+ * ordering can be tested without a renderer.
+ *
+ * Each operation carries its own serial number: a result that arrives after its
+ * own operation was superseded (file switch, closed preview, unmount) is
+ * dropped, while a running share never cancels a running audio preview or the
+ * other way around. `reset`, `dropPreview`, `dropChangedPreview`, `handleDeleted`
+ * and `invalidate` supersede every operation, because the panel is no longer
+ * describing the same file state.
  */
 export function createPanelOperations(
   view: { current: PanelState; set(patch: Partial<PanelState>): void },
   deps: () => PanelOperationsDeps,
 ) {
-  let serial = 0;
+  const serials: Record<Operation, number> = { share: 0, audio: 0, preview: 0 };
+  const activeOps = new Set<Operation>();
+  /** Supersede every in-flight operation and forget what they were doing. */
+  function supersedeAll(): void {
+    for (const operation of OPERATIONS) serials[operation]++;
+    activeOps.clear();
+  }
   /** Another file is shown (or the panel remounts): nothing in flight may update it. */
-  function reset(): void { serial++; view.set(EMPTY_PANEL_STATE); }
-  /** The file content changed or the user closed the preview. */
-  function dropPreview(): void { serial++; view.set({ previewUrl: null, busy: null }); }
+  function reset(): void { supersedeAll(); view.set(EMPTY_PANEL_STATE); }
+  /** The user closed the preview: drop it and let a pending preview URL arrive unnoticed. */
+  function dropPreview(): void { supersedeAll(); view.set({ previewUrl: null, busy: null }); }
+  /**
+   * The file changed on disk. Only an open or loading preview is stale; a
+   * running audio preview or share is untouched, so its state is never unlocked
+   * or invalidated by an unrelated save.
+   */
+  function dropChangedPreview(): void {
+    const state = view.current;
+    if (state.previewUrl === null && state.busy !== 'preview') return;
+    serials.preview++;
+    activeOps.delete('preview');
+    const nextBusy = OPERATIONS.find((operation) => activeOps.has(operation)) ?? null;
+    view.set({ previewUrl: null, busy: nextBusy });
+  }
+  /**
+   * The file was deleted or moved. Any preview and in-flight operation is no
+   * longer meaningful, and the panel says so instead of keeping a stale frame.
+   */
+  function handleDeleted(): void {
+    supersedeAll();
+    view.set({ previewUrl: null, busy: null, error: '', message: FILE_DELETED_MESSAGE });
+  }
   /** Unmount: results of running operations are no longer shown. */
-  function invalidate(): void { serial++; }
+  function invalidate(): void { supersedeAll(); }
+
+  function blocked(kind: Operation): boolean {
+    if (activeOps.has(kind)) return true;
+    // Audio and preview both replace the panel body; share is a modal sheet and
+    // stays independent so a listen never locks “使用其他应用打开”.
+    return kind !== 'share' && (activeOps.has('audio') || activeOps.has('preview'));
+  }
 
   async function run(kind: Operation, file: PluginFile): Promise<void> {
-    if (view.current.busy) return;
+    if (blocked(kind)) return;
     const current = deps();
-    const mine = ++serial;
-    const active = () => serial === mine;
+    const mine = ++serials[kind];
+    const active = () => serials[kind] === mine;
+    activeOps.add(kind);
     view.set({ error: '', message: '', busy: kind });
     try {
       if (kind === 'preview') {
@@ -58,7 +99,9 @@ export function createPanelOperations(
         // operations were created.
         const mime = audioMime(file.extension);
         if (!mime || !current.playAudio) throw new Error('此格式或当前客户端不支持应用内试听，请使用其他应用打开。');
-        if (file.size > 20 * 1024 * 1024) throw new Error('文件较大，请使用其他应用打开。');
+        if (file.size > AUDIO_PREVIEW_LIMIT_BYTES) {
+          throw new Error(`音频 ${formatFileSize(file.size)}，超过 ${formatFileSize(AUDIO_PREVIEW_LIMIT_BYTES)} 的应用内试听上限，请使用“其他应用打开”试听。`);
+        }
         const bytes = await file.readBytes();
         if (!active()) return;
         await current.playAudio({ base64: toBase64(bytes), mimeType: mime });
@@ -67,8 +110,14 @@ export function createPanelOperations(
     } catch (error) {
       if (active()) view.set({ error: kind === 'audio' ? playbackErrorMessage(error) : error instanceof Error ? error.message : String(error) });
     } finally {
-      if (active()) view.set({ busy: null });
+      if (!active()) {
+        activeOps.delete(kind);
+        return;
+      }
+      activeOps.delete(kind);
+      const nextBusy = OPERATIONS.find((operation) => activeOps.has(operation)) ?? null;
+      view.set({ busy: nextBusy });
     }
   }
-  return { run, reset, dropPreview, invalidate };
+  return { run, reset, dropPreview, dropChangedPreview, handleDeleted, invalidate };
 }
