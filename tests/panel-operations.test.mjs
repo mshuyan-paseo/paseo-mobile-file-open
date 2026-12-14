@@ -231,6 +231,41 @@ test('a deletion clears the preview and reports the missing file', async () => {
   assert.equal(state().message, '文件已被删除或移动。');
 });
 
+test('a deletion while an operation runs leaves one Chinese notice and no SDK error', async () => {
+  const deleted = () => Object.assign(new Error('file deleted'), { name: 'PluginFileDeletedError' });
+  const assertDeleted = (state, label) => {
+    assert.equal(state.error, '', `${label}: the SDK English error is never shown`);
+    assert.equal(state.message, FILE_DELETED_MESSAGE, `${label}: the single Chinese notice is shown`);
+    assert.equal(state.previewUrl, null, `${label}: no preview survives the deletion`);
+    assertIdle(state, `${label}: no operation stays busy`);
+  };
+
+  const preview = setup();
+  const previewRun = preview.operations.run('preview', preview.file);
+  preview.url.reject(deleted());
+  await previewRun;
+  assertDeleted(preview.state(), 'preview');
+
+  const audio = setup();
+  const audioRun = audio.operations.run('audio', audio.file);
+  audio.bytes.reject(deleted());
+  await audioRun;
+  assertDeleted(audio.state(), 'audio');
+
+  const shared = setup({ share: () => Promise.reject(deleted()) });
+  await shared.operations.run('share', { ...shared.file, url: () => Promise.resolve('file:///a.mp3') });
+  assertDeleted(shared.state(), 'share');
+});
+
+test('a deletion error from a superseded operation is ignored', async () => {
+  const { operations, file, url, state } = setup();
+  const pending = operations.run('preview', file);
+  operations.reset();
+  url.reject(Object.assign(new Error('file deleted'), { name: 'PluginFileDeletedError' }));
+  await pending;
+  assert.deepEqual(state(), EMPTY_PANEL_STATE, 'the new file never inherits a deletion notice');
+});
+
 test('the share sheet is not locked by a running audio preview', async () => {
   const gate = deferred();
   const shared = [];

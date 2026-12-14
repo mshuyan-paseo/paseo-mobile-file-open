@@ -36,6 +36,17 @@ export const EMPTY_PANEL_STATE: PanelState = {
 };
 
 /**
+ * The SDK reports a file that disappears mid-operation as `PluginFileDeletedError`.
+ * The operations module cannot import that class as a value: the tests load it
+ * without the client runtime, and only its name is needed here. Matching the
+ * name structurally keeps the production behaviour and adds no dependency.
+ */
+function isFileDeletedError(error: unknown): boolean {
+  return error !== null && typeof error === 'object' && 'name' in error
+    && (error as { name?: unknown }).name === 'PluginFileDeletedError';
+}
+
+/**
  * The file panel's asynchronous operations, kept outside the component so their
  * ordering can be tested without a renderer.
  *
@@ -154,6 +165,15 @@ export function createPanelOperations(
         if (active()) view.set({ message: '试听结束' });
       }
     } catch (error) {
+      // A file deleted mid-operation is explained by `handleDeleted()` alone:
+      // it cancels every operation and writes the single Chinese notice, so the
+      // SDK's English "file deleted" never reaches the panel as an error.
+      // An operation that was already superseded stays silent, as for any other
+      // late result of a panel that no longer describes this file.
+      if (active() && isFileDeletedError(error)) {
+        handleDeleted();
+        return;
+      }
       if (active()) view.set({ error: kind === 'audio' ? playbackErrorMessage(error) : error instanceof Error ? error.message : String(error) });
     } finally {
       if (!active()) {

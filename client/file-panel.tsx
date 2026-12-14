@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, Share, Text, View } from 'react-native';
 import type { PluginFile, PluginFilePanelProps } from '@getpaseo/plugin/client';
 import { PluginFileDeletedError, useFileUrl } from '@getpaseo/plugin/client';
-import { DocumentFrame, Loading, ScrollView, useToast } from '@getpaseo/plugin/client/ui';
+import { DocumentFrame, Loading, ScrollView } from '@getpaseo/plugin/client/ui';
 import { audioMime, canPreview, formatFileSize, previewKind, type ClientPlatform } from '../shared/file-actions';
 import { createPanelOperations, EMPTY_PANEL_STATE, FILE_DELETED_MESSAGE, type PanelOperationsDeps, type PanelState } from './panel-operations';
 
@@ -20,9 +20,11 @@ function fontSizeOf(theme: PluginFilePanelProps['theme'], size: 'sm'|'base'|'lg'
  * resolves the file URL on mount instead of asking for an extra click. The host
  * `Loading` covers the transfer.
  *
- * Deletion feedback is deliberately not rendered here: the panel's single
- * `file.watch` handler owns it, so the user sees one Chinese
- * `FILE_DELETED_MESSAGE` instead of the SDK's English error plus a duplicate.
+ * Deletion feedback is deliberately not rendered here and no toast is shown:
+ * the panel's single `file.watch` handler calls `handleDeleted()`, which owns
+ * the deletion state. The user therefore sees one Chinese
+ * `FILE_DELETED_MESSAGE` inline instead of the SDK's English error plus a
+ * duplicate notice.
  */
 function WebPdfPreview({ file, theme }: { file: PluginFile; theme: PluginFilePanelProps['theme'] }) {
   const state = useFileUrl(file);
@@ -37,8 +39,6 @@ function WebPdfPreview({ file, theme }: { file: PluginFile; theme: PluginFilePan
 export function FilePanel({file,theme,layout,playAudio}:Props){
   const [state,setState]=useState<PanelState>(EMPTY_PANEL_STATE);
   const {busy,error,message,previewUrl}=state;
-  const toast=useToast();
-  const toastRef=useRef(toast); toastRef.current=toast;
   // Latest state for the operations, which run outside React's render.
   const view=useRef({current:state,set:(patch:Partial<PanelState>)=>setState(previous=>({...previous,...patch}))}); view.current.current=state;
   const mime=audioMime(file.extension);
@@ -65,7 +65,6 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
       // and the panel still re-reads the new size even with no preview shown.
       if(event.type==='deleted'){
         handleDeleted();
-        toastRef.current.show(FILE_DELETED_MESSAGE,{variant:'warning'});
       }else{
         handleChanged();
       }
