@@ -183,12 +183,12 @@ test('failures of the current operation are reported', async () => {
 
 test('a disk change retires only an open or loading preview', async () => {
   const idle = setup();
-  idle.operations.dropChangedPreview();
-  assert.deepEqual(idle.state(), EMPTY_PANEL_STATE, 'nothing is touched when no preview is shown');
+  idle.operations.handleChanged();
+  assert.deepEqual(idle.state(), { ...EMPTY_PANEL_STATE, statRevision: 1 }, 'no preview is touched; the stat re-render still happens');
 
   const loading = setup();
   const pending = loading.operations.run('preview', loading.file);
-  loading.operations.dropChangedPreview();
+  loading.operations.handleChanged();
   assert.equal(loading.state().previewUrl, null);
   assertIdle(loading.state(), 'a loading preview is cancelled');
   loading.url.resolve('file:///late.mp3');
@@ -200,7 +200,7 @@ test('a disk change retires only an open or loading preview', async () => {
   open.url.resolve('file:///a.pdf');
   await shown;
   assert.equal(open.state().previewUrl, 'file:///a.pdf');
-  open.operations.dropChangedPreview();
+  open.operations.handleChanged();
   assert.equal(open.state().previewUrl, null, 'a saved file retires the stale frame');
 });
 
@@ -211,7 +211,7 @@ test('a disk change never unlocks a running audio preview', async () => {
   bytes.resolve(new Uint8Array([1, 2, 3]));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(state().busy.audio, true);
-  operations.dropChangedPreview();
+  operations.handleChanged();
   assert.equal(state().busy.audio, true, 'an unrelated save leaves the audio operation exclusive');
   gate.resolve();
   await pending;
@@ -336,7 +336,7 @@ test('a disk change retires a loading preview while a share runs, without touchi
   const shareRun = operations.run('share', { ...file, url: () => Promise.resolve('file:///a.mp3') });
   const previewRun = operations.run('preview', file);
   assert.equal(state().busy.preview, true);
-  operations.dropChangedPreview();
+  operations.handleChanged();
   assert.equal(state().busy.preview, false);
   assert.equal(state().busy.share, true, 'the share keeps running');
   url.resolve('file:///late.pdf');
@@ -380,4 +380,58 @@ test('a changed file clears a stale deletion notice, retires the frame and bumps
   await audioRun;
   assertIdle(audio.state());
   assert.equal(audio.state().message, '试听结束');
+});
+
+test('a superseded audio operation settling never unlocks the new file audio lock', async () => {
+  const oldGate = deferred(), newGate = deferred();
+  const gates = [oldGate, newGate];
+  const played = [];
+  let state = { ...EMPTY_PANEL_STATE };
+  const view = { get current() { return state; }, set(patch) { state = { ...state, ...patch }; } };
+  const operations = createPanelOperations(view, () => ({
+    playAudio: audio => { played.push(audio); return gates[played.length - 1].promise; },
+    share: async () => ({ action: 'sharedAction' }),
+    dismissedAction: 'dismissedAction',
+  }));
+  const fileA = { name: 'a.mp3', extension: 'mp3', size: 1024, readBytes: async () => new Uint8Array([1]) };
+  const fileB = { name: 'b.mp3', extension: 'mp3', size: 1024, readBytes: async () => new Uint8Array([2]) };
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+
+  // File A starts listening; its playAudio stays pending.
+  const oldRun = operations.run('audio', fileA);
+  await settle();
+  assert.equal(state.busy.audio, true);
+  assert.equal(played.length, 1);
+
+  // The panel is retargeted to file B, which starts its own pending listen.
+  operations.reset();
+  const newRun = operations.run('audio', fileB);
+  await settle();
+  assert.equal(played.length, 2);
+  assert.equal(state.busy.audio, true);
+
+  // The OLD operation settles while B is still playing: it must not clear B's lock.
+  oldGate.resolve();
+  await oldRun;
+  assert.equal(state.busy.audio, true, 'the superseded operation leaves the new audio lock alone');
+
+  // A share run recomputes busyState(); the audio lock must survive the recompute.
+  await operations.run('share', { ...fileB, url: () => Promise.resolve('file:///b.mp3') });
+  assert.equal(state.busy.audio, true, 'busy recomputation after a share keeps the audio lock');
+
+  // Preview and a second audio run stay blocked while B plays.
+  await operations.run('preview', { ...fileB, url: () => Promise.resolve('file:///b.pdf') });
+  assert.equal(state.previewUrl, null, 'preview stays blocked while the new audio plays');
+  await operations.run('audio', fileB);
+  assert.equal(played.length, 2, 'a second audio run is blocked while the new audio plays');
+
+  // handleChanged() also recomputes busyState(); the lock still survives.
+  operations.handleChanged();
+  assert.equal(state.busy.audio, true, 'a disk change keeps the new audio lock');
+
+  newGate.resolve();
+  await newRun;
+  assertIdle(state);
+  assert.equal(state.message, '试听结束');
+  assert.equal(played.length, 2);
 });

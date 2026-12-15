@@ -55,7 +55,7 @@ function isFileDeletedError(error: unknown): boolean {
  * dropped, while a running share never cancels a running audio preview or the
  * other way around. `reset`, `handleDeleted` and `invalidate` supersede every
  * operation because the panel no longer describes the same file state;
- * `dropPreview` and `dropChangedPreview` retire only the preview, so closing a
+ * `dropPreview` and `handleChanged` retire only the preview, so closing a
  * frame never kills an in-flight share or audio preview.
  */
 export function createPanelOperations(
@@ -86,21 +86,11 @@ export function createPanelOperations(
     view.set({ previewUrl: null, busy: busyState() });
   }
   /**
-   * The file changed on disk. Only an open or loading preview is stale; a
-   * running audio preview or share is untouched, so its state is never unlocked
-   * or invalidated by an unrelated save.
-   */
-  function dropChangedPreview(): void {
-    const state = view.current;
-    if (state.previewUrl === null && !activeOps.has('preview')) return;
-    serials.preview++;
-    activeOps.delete('preview');
-    view.set({ previewUrl: null, busy: busyState() });
-  }
-  /**
    * The file changed on disk: retire a stale preview, clear a leftover deletion
    * notice (the file exists again), and bump `statRevision` so the panel
    * re-renders the host's updated size/name — whether a preview is shown or not.
+   * A running audio preview or share is untouched, so its state is never
+   * unlocked or invalidated by an unrelated save.
    */
   function handleChanged(): void {
     const state = view.current;
@@ -176,13 +166,15 @@ export function createPanelOperations(
       }
       if (active()) view.set({ error: kind === 'audio' ? playbackErrorMessage(error) : error instanceof Error ? error.message : String(error) });
     } finally {
-      if (!active()) {
-        activeOps.delete(kind);
-        return;
-      }
+      // A superseded operation must not touch the busy lock: whoever superseded
+      // it (supersedeAll / dropPreview / handleChanged / handleDeleted) already
+      // cleared its entry, and the same kind may now belong to a newer operation
+      // on the current file. Deleting here would unlock that newer operation
+      // and let a second preview/audio run start while it is still in flight.
+      if (!active()) return;
       activeOps.delete(kind);
       view.set({ busy: busyState() });
     }
   }
-  return { run, reset, dropPreview, dropChangedPreview, handleChanged, handleDeleted, invalidate };
+  return { run, reset, dropPreview, handleChanged, handleDeleted, invalidate };
 }
