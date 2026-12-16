@@ -4,6 +4,7 @@ import type { PluginFile, PluginFilePanelProps } from '@getpaseo/plugin/client';
 import { PluginFileDeletedError, useFileUrl } from '@getpaseo/plugin/client';
 import { DocumentFrame, Loading, ScrollView } from '@getpaseo/plugin/client/ui';
 import { audioMime, canPreview, formatFileSize, previewKind, type ClientPlatform } from '../shared/file-actions';
+import { shouldAutoLoadWebPdf, WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES } from '../shared/file-actions';
 import { createPanelOperations, EMPTY_PANEL_STATE, FILE_DELETED_MESSAGE, type PanelOperationsDeps, type PanelState } from './panel-operations';
 
 /** Null when the client has no `playAudio`, which hides the listen button. */
@@ -38,6 +39,11 @@ function WebPdfPreview({ file, theme }: { file: PluginFile; theme: PluginFilePan
 
 export function FilePanel({file,theme,layout,playAudio}:Props){
   const [state,setState]=useState<PanelState>(EMPTY_PANEL_STATE);
+  // Manual approval for a web PDF above the auto-preview limit, keyed to the
+  // exact file handle: retargeting the panel to another file can never inherit
+  // it, not even for one render. Disk changes and deletions clear it as well.
+  const [pdfApproval,setPdfApproval]=useState<{file:PluginFile;approved:boolean}|null>(null);
+  const webPdfApproved=pdfApproval?.file===file&&pdfApproval.approved;
   const {busy,error,message,previewUrl}=state;
   // Latest state for the operations, which run outside React's render.
   const view=useRef({current:state,set:(patch:Partial<PanelState>)=>setState(previous=>({...previous,...patch}))}); view.current.current=state;
@@ -60,12 +66,15 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
   const {run,reset,dropPreview,handleChanged,handleDeleted,invalidate}=operations.current;
   useEffect(()=>{
     reset();
+    setPdfApproval(null);
     const unwatch=file.watch((event)=>{
       // A save only retires an open/loading preview; audio and share keep running,
       // and the panel still re-reads the new size even with no preview shown.
       if(event.type==='deleted'){
+        setPdfApproval(null);
         handleDeleted();
       }else{
+        setPdfApproval(null);
         handleChanged();
       }
     });
@@ -83,15 +92,30 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
       <Text style={{color:theme.colors.foreground,fontSize:fontSizeOf(theme,'lg',16),textAlign:'center'}}>{label}</Text>
     </Pressable>
   );
-  // Web/desktop PDF renders straight away; mobile video, large audio and Office
-  // documents keep the click-to-load path so no relay traffic starts unasked.
+  // Web/desktop PDF renders straight away up to the auto-preview limit; larger
+  // PDFs need one explicit click before useFileUrl starts any relay traffic.
+  // Mobile video, large audio and Office documents keep the click-to-load path.
   if(Platform.OS==='web'&&preview==='pdf'){
+    const autoLoad=shouldAutoLoadWebPdf(file.size);
     return <View style={{flex:1,padding:layout.compact?10:18,gap:10,backgroundColor:theme.colors.surface0}}>
-      <Text numberOfLines={1} selectable style={{color:theme.colors.foreground,fontSize:lgSize}}>{file.name}</Text>
-      <Text style={{color:muted,fontSize:smSize}}>{formatFileSize(file.size)}</Text>
-      <View style={{flex:1,minHeight:220,borderWidth:1,borderColor:theme.colors.border}}>
-        <WebPdfPreview file={file} theme={theme} />
+      <View style={{flexDirection:'row',alignItems:'center',gap:12}}>
+        <Text numberOfLines={1} selectable style={{flex:1,color:theme.colors.foreground,fontSize:lgSize}}>{file.name}</Text>
+        {!autoLoad && webPdfApproved && <Pressable accessibilityRole="button" accessibilityLabel="关闭预览" onPress={()=>setPdfApproval(null)} style={{padding:12}}>
+          <Text style={{color:theme.colors.foreground,fontSize:baseSize}}>关闭预览</Text>
+        </Pressable>}
       </View>
+      <Text style={{color:muted,fontSize:smSize}}>{formatFileSize(file.size)}</Text>
+      {autoLoad || webPdfApproved
+        ? <View style={{flex:1,minHeight:220,borderWidth:1,borderColor:theme.colors.border}}>
+            <WebPdfPreview file={file} theme={theme} />
+          </View>
+        : <View style={{gap:10}}>
+            <Text style={{color:muted,fontSize:smSize,lineHeight:20}}>此 PDF 超过 {formatFileSize(WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES)} 的网页端自动预览上限，加载预览会经中继传输整个文件。</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel="加载 PDF 预览" onPress={()=>setPdfApproval({file,approved:true})}
+              style={{padding:16,borderRadius:10,borderWidth:1,borderColor:theme.colors.border,minHeight:52,justifyContent:'center'}}>
+              <Text style={{color:theme.colors.foreground,fontSize:fontSizeOf(theme,'lg',16),textAlign:'center'}}>加载 PDF 预览</Text>
+            </Pressable>
+          </View>}
       {!!message && <Text style={{color:muted,fontSize:smSize}}>{message}</Text>}
       {!!error && <Text accessibilityRole="alert" selectable style={{color:theme.colors.statusDanger,fontSize:smSize}}>{error}</Text>}
     </View>;

@@ -13,6 +13,8 @@ import {
   shareOnIOS,
   toBase64,
   toBase64Portable,
+  shouldAutoLoadWebPdf,
+  WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES,
 } from '../shared/file-actions.ts';
 
 test('toBase64 matches Node for every padding length and large chunked input', () => {
@@ -41,6 +43,18 @@ test('file sizes are formatted in B, KB and MB', () => {
   assert.equal(formatFileSize(12.5 * 1024 * 1024), '12.50 MB');
   assert.equal(formatFileSize(-1), '未知大小');
   assert.equal(formatFileSize(Number.NaN), '未知大小');
+});
+
+test('the web PDF auto-preview limit is 20 MB and only finite non-negative sizes within it auto-load', () => {
+  assert.equal(WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES, 20 * 1024 * 1024);
+  assert.equal(shouldAutoLoadWebPdf(0), true);
+  assert.equal(shouldAutoLoadWebPdf(1024), true);
+  assert.equal(shouldAutoLoadWebPdf(20 * 1024 * 1024), true, 'exactly at the limit still auto-loads');
+  assert.equal(shouldAutoLoadWebPdf(20 * 1024 * 1024 + 1), false, 'one byte above the limit needs manual approval');
+  assert.equal(shouldAutoLoadWebPdf(-1), false);
+  assert.equal(shouldAutoLoadWebPdf(Number.NaN), false);
+  assert.equal(shouldAutoLoadWebPdf(Number.POSITIVE_INFINITY), false);
+  assert.equal(shouldAutoLoadWebPdf(Number.NEGATIVE_INFINITY), false);
 });
 
 test('audioMime normalizes case and leading dot and rejects non-audio', () => {

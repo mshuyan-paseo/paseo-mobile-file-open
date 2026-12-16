@@ -184,7 +184,7 @@ test('failures of the current operation are reported', async () => {
 test('a disk change retires only an open or loading preview', async () => {
   const idle = setup();
   idle.operations.handleChanged();
-  assert.deepEqual(idle.state(), { ...EMPTY_PANEL_STATE, statRevision: 1 }, 'no preview is touched; the stat re-render still happens');
+  assert.deepEqual(idle.state(), EMPTY_PANEL_STATE, 'no preview is touched; the state write still re-renders the latest stat');
 
   const loading = setup();
   const pending = loading.operations.run('preview', loading.file);
@@ -347,15 +347,13 @@ test('a disk change retires a loading preview while a share runs, without touchi
   assertIdle(state());
 });
 
-test('a changed file clears a stale deletion notice, retires the frame and bumps statRevision', async () => {
+test('a changed file clears a stale deletion notice and retires the frame', async () => {
   const open = setup();
   open.operations.handleDeleted();
   assert.equal(open.state().message, FILE_DELETED_MESSAGE);
-  assert.equal(open.state().statRevision, 0);
   open.operations.handleChanged();
   assert.equal(open.state().message, '', 'the leftover deletion notice is cleared');
   assert.equal(open.state().error, '');
-  assert.equal(open.state().statRevision, 1, 'statRevision forces a re-render of file.size');
   assertIdle(open.state());
 
   const shown = setup();
@@ -365,7 +363,6 @@ test('a changed file clears a stale deletion notice, retires the frame and bumps
   assert.equal(shown.state().previewUrl, 'file:///a.pdf');
   shown.operations.handleChanged();
   assert.equal(shown.state().previewUrl, null, 'a saved file retires the stale frame');
-  assert.equal(shown.state().statRevision, 1);
   assertIdle(shown.state());
 
   const audioGate = deferred();
@@ -375,7 +372,6 @@ test('a changed file clears a stale deletion notice, retires the frame and bumps
   await new Promise(resolve => setImmediate(resolve));
   audio.operations.handleChanged();
   assert.equal(audio.state().busy.audio, true, 'a disk change never unlocks a running audio preview');
-  assert.equal(audio.state().statRevision, 1);
   audioGate.resolve();
   await audioRun;
   assertIdle(audio.state());

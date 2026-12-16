@@ -9,8 +9,6 @@ export type PanelState = {
   error: string;
   message: string;
   previewUrl: string | null;
-  /** Bumped on a disk change so the panel re-renders the host's latest stat fields. */
-  statRevision: number;
 };
 const OPERATIONS: readonly Operation[] = ['share', 'audio', 'preview'];
 export const FILE_DELETED_MESSAGE = '文件已被删除或移动。';
@@ -32,7 +30,6 @@ export const EMPTY_PANEL_STATE: PanelState = {
   error: '',
   message: '',
   previewUrl: null,
-  statRevision: 0,
 };
 
 /**
@@ -87,9 +84,9 @@ export function createPanelOperations(
   }
   /**
    * The file changed on disk: retire a stale preview, clear a leftover deletion
-   * notice (the file exists again), and bump `statRevision` so the panel
-   * re-renders the host's updated size/name — whether a preview is shown or not.
-   * A running audio preview or share is untouched, so its state is never
+   * notice (the file exists again), and write the state back so the panel
+   * re-renders the host's updated size/name — whether a preview is shown or
+   * not. A running audio preview or share is untouched, so its state is never
    * unlocked or invalidated by an unrelated save.
    */
   function handleChanged(): void {
@@ -104,7 +101,6 @@ export function createPanelOperations(
       busy: busyState(),
       error: '',
       message: '',
-      statRevision: state.statRevision + 1,
     });
   }
   /**

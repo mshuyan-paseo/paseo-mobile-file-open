@@ -65,6 +65,18 @@ export type ClientPlatform='web'|'ios'|'android';
 export const AUDIO_PREVIEW_LIMIT_BYTES = 10 * 1024 * 1024;
 
 /**
+ * Largest PDF the web/desktop panel auto-loads on mount. Above it the whole
+ * file would cross the relay into the browser iframe unasked, so the panel
+ * shows the name/size and a click-to-load button instead.
+ */
+export const WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES = 20 * 1024 * 1024;
+
+/** Whether a web PDF of `size` bytes may auto-load; unknown/invalid sizes never auto-load. */
+export function shouldAutoLoadWebPdf(size: number): boolean {
+  return Number.isFinite(size) && size >= 0 && size <= WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES;
+}
+
+/**
  * Whether a client can show `kind` in Paseo's DocumentFrame.
  * The web DocumentFrame loads the file into a sandboxed iframe, and only a PDF document initializes
  * there; video, images and office documents need the native client's WebView. Native clients show

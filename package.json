@@ -11,15 +11,21 @@
     "shared/"
   ],
   "scripts": {
-    "test": "node --test \"tests/*.test.mjs\"",
+    "test": "node --test \"tests/*.test.mjs\" && npm run test:ui-structure",
+    "test:ui-structure": "node --experimental-strip-types --import ./scripts/ui-structure/node-test-adapter.mjs --test \"tests/ui-structure/*.test.tsx\"",
     "typecheck": "tsc --noEmit",
     "build:check": "node scripts/check-host-compile.mjs && node scripts/check-ui-contract.mjs"
   },
   "devDependencies": {
-    "@getpaseo/plugin": "0.21.4",
+    "@getpaseo/plugin": "0.21.5",
+    "@types/node": "^24.0.0",
     "@types/react": "~19.2.0",
+    "@types/react-test-renderer": "19.3.1",
+    "esbuild": "0.28.2",
     "react": "19.1.0",
     "react-native": "0.81.5",
-    "typescript": "^5.9.3"
+    "react-test-renderer": "19.1.0",
+    "typescript": "^5.9.3",
+    "zod": "4.6.7"
   }
 }
