@@ -15,7 +15,7 @@
   2. base64 编码（原生/btoa/纯 JS 三通道）与 Node 逐字节等价。
 - 验证级别：`hybrid`
 - 自动化验证：
-  - `tests/file-actions.test.mjs` :: `exactly 10 MB`
+  - `tests/file-actions.test.mjs` :: `file sizes are formatted in B, KB and MB`
   - `tests/file-actions.test.mjs` :: `playbackErrorMessage explains the SDK playback errors`
   - `tests/file-actions.test.mjs` :: `toBase64 matches Node for every padding length`
 - 手动/真机验证范围与最近实测：播放错误文案四串已于 0.22.0 web bundle 实测存在（2026-12-20 探针）；真机解码能力依设备而异，OVERVIEW 自述部分格式尚未逐项实机验证。
