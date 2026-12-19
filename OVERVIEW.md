@@ -14,6 +14,15 @@ WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听
 
 原生 iOS 0.14.0 上的 MP4 预览已由用户实机确认画面、播放控件及播放正常。PDF、其他编码/格式以及网页端行为尚未逐项实机验证；不兼容时仍可外部打开。Windows 默认程序打开插件保持独立。
 
+## Unreleased
+
+- Dispatch 65-E (C1/C2/C6): synced check-docs / check-log-sanitize gates and the precise check-requirements skip-detection; configured paseoGates.sanitizers; added the missing v0.2.7 version note below (C1 drift fix).
+
+## v0.2.7 变化
+
+- 派单 51-D G4-03：现时态 SDK 叙述对齐 `0.22.0`；SDK pin `0.22.0`。
+- 派单 34-S5 托管安装门禁 + 派单 53 check-requirements/精确 ASAR pickle 门禁同步。
+
 ## v0.2.4 变化
 
 - 修复切换文件后的忙碌锁竞态：被取代的旧操作结束时不再删除同类型新操作的忙碌标记（取代方已清理过锁），新文件试听期间预览与再次试听仍被互斥阻塞，分享或磁盘变更触发的忙碌重算也不会误解锁；补跨取代互斥回归测试。
