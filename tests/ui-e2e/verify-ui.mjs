@@ -1,0 +1,233 @@
+/**
+ * verify:ui — paseo-mobile-file-open real-browser E2E gate (dispatch 82-B2, G7).
+ *
+ * Renders the production FilePanel inside the faithful 0.22.1 PluginFilePanelHost
+ * bounded shell ({flex:1,minHeight:0}) at desktop width AND a 420px narrow split.
+ * Real trusted clicks drive the web PDF 20MB gate (zero useFileUrl before approval,
+ * iframe pixels ≥220 after, close back to gate), disk-change/file-switch approval
+ * resets, deletion's single Chinese inline notice, audio listen with real base64
+ * playback, the Chinese playback-error mapping, and share-not-locked-by-listen.
+ *
+ * Run: node tests/ui-e2e/verify-ui.mjs
+ */
+import { build } from 'esbuild';
+import { createServer } from 'node:http';
+import { resolve } from 'node:path';
+import assert from 'node:assert/strict';
+import { launchHeadlessBrowser } from './launch-browser.mjs';
+
+const hostDomPath = resolve('tests/ui-e2e/host-dom.tsx');
+const bundle = await build({
+  entryPoints: ['tests/ui-e2e/fixture.tsx'],
+  bundle: true,
+  write: false,
+  format: 'iife',
+  platform: 'browser',
+  jsx: 'automatic',
+  sourcemap: 'inline',
+  define: { 'process.env.NODE_ENV': '"production"' },
+  plugins: [{
+    name: 'browser-host',
+    setup(builder) {
+      builder.onResolve({ filter: /^(react-native|@getpaseo\/plugin(?:\/client(?:\/ui)?)?)$/ }, () => ({ path: hostDomPath }));
+    },
+  }],
+});
+
+const html = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;font:14px system-ui;background:#ececec;color:#222}</style></head><body><div id="root"></div><script>${bundle.outputFiles[0].text.replaceAll('</script', '<\\/script')}</script></body></html>`;
+const server = createServer((req, res) => { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(html); });
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const url = `http://127.0.0.1:${server.address().port}`;
+
+const browser = await launchHeadlessBrowser();
+const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+page.setDefaultTimeout(10000);
+const pageErrors = [];
+page.on('pageerror', (error) => pageErrors.push(error.stack ?? error.message));
+page.on('console', (msg) => { if (msg.type() === 'error') pageErrors.push(msg.text()); });
+
+let count = 0;
+async function test(name, fn) {
+  await fn();
+  count += 1;
+  console.log(`PASS ${count}: ${name}`);
+}
+
+const rectOf = (selector) => page.evaluate((s) => {
+  const el = document.querySelector(s);
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  return { top: r.top, left: r.left, width: r.width, height: r.height };
+}, selector);
+const iframeRect = () => rectOf('iframe[data-testid="file-open-preview"]');
+const pressButton = (label) => page.locator(`[role="button"][aria-label="${label}"]`).click();
+const noticeInfo = () => page.evaluate(() => {
+  const els = [...document.querySelectorAll('span')].filter((n) => n.textContent === '文件已被删除或移动。');
+  if (els.length === 0) return null;
+  const r = els[0].getBoundingClientRect();
+  return { count: els.length, height: r.height, width: r.width };
+});
+const rootText = () => page.evaluate(() => document.getElementById('root').textContent ?? '');
+const bodyHas = (text) => page.evaluate((t) => (document.getElementById('root').textContent ?? '').includes(t), text);
+
+try {
+  await page.goto(url);
+  await page.waitForSelector('[data-testid="plugin-file-panel-safe-area"]');
+  await page.waitForFunction(() => window.fixture.mounted === true);
+
+  await test('桌面宽屏：20MB+1B PDF 首屏零 useFileUrl/零 iframe，名/大小/门限说明真实可见', async () => {
+    const shell = await rectOf('[data-testid="plugin-file-panel-safe-area"]');
+    assert.ok(shell && shell.height > 0 && shell.height <= 800, `bounded shell pixels: ${JSON.stringify(shell)}`);
+    const calls = await page.evaluate(() => ({ url: window.fixture.fileUrlCalls, hook: window.fixture.useFileUrlHookCalls }));
+    assert.deepEqual(calls, { url: [], hook: [] }, 'the gated first render never resolves useFileUrl');
+    assert.equal(await page.locator('iframe[data-testid="file-open-preview"]').count(), 0);
+    assert.ok(await bodyHas('big.pdf'));
+    assert.ok(await bodyHas('20.00 MB'), 'formatted size shown');
+    assert.ok(await bodyHas('自动预览上限'), 'gate explanation shown');
+    const gate = await rectOf('[role="button"][aria-label="加载 PDF 预览"]');
+    assert.ok(gate && gate.height >= 52, `gate button pixels: ${JSON.stringify(gate)}`);
+  });
+
+  await test('真实点击「加载 PDF 预览」→ useFileUrl 解析一次，iframe 像素高度 ≥ 220', async () => {
+    await pressButton('加载 PDF 预览');
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    const rect = await iframeRect();
+    assert.ok(rect && rect.height >= 220, `iframe pixels: ${JSON.stringify(rect)}`);
+    const calls = await page.evaluate(() => window.fixture.fileUrlCalls.filter((p) => p === '/w/big.pdf').length);
+    assert.ok(calls >= 1, 'approval triggers useFileUrl');
+  });
+
+  await test('真实点击「关闭预览」回到门限态（iframe 收起，门按钮回归）', async () => {
+    await pressButton('关闭预览');
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]', { state: 'detached' });
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+  });
+
+  await test('磁盘变更重置手动批准：批准后 changed → 预览收起回门限', async () => {
+    await pressButton('加载 PDF 预览');
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    await page.evaluate(() => window.fixture.emitChanged('/w/big.pdf'));
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]', { state: 'detached' });
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+  });
+
+  await test('换文件重置批准：big.pdf 批准后切 big2.pdf 零请求门限，切回亦门限', async () => {
+    await pressButton('加载 PDF 预览');
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    await page.evaluate(() => { window.fixture.resetUrlCalls(); window.fixture.switchFile('/w/big2.pdf'); });
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    const calls = await page.evaluate(() => window.fixture.fileUrlCalls);
+    assert.deepEqual(calls, [], 'the new large file starts gated with zero relay traffic');
+    assert.equal(await page.locator('iframe[data-testid="file-open-preview"]').count(), 0);
+    await page.evaluate(() => window.fixture.switchFile('/w/big.pdf'));
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    assert.equal(await page.locator('iframe[data-testid="file-open-preview"]').count(), 0, 'switching back does not inherit approval');
+  });
+
+  await test('≤20MB 小 PDF 自动预览：首屏即 iframe，无门按钮', async () => {
+    await page.evaluate(() => window.fixture.switchFile('/w/small.pdf'));
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    const rect = await iframeRect();
+    assert.ok(rect && rect.height >= 220, `auto iframe pixels: ${JSON.stringify(rect)}`);
+    assert.equal(await page.locator('[role="button"][aria-label="加载 PDF 预览"]').count(), 0);
+    const calls = await page.evaluate(() => window.fixture.fileUrlCalls.filter((p) => p === '/w/small.pdf').length);
+    assert.ok(calls >= 1);
+  });
+
+  await test('面板打开时删除夹具文件：单条中文内联提示像素可见，旧预览收起，无英文 SDK 错误', async () => {
+    await page.evaluate(() => window.fixture.deleteFile('/w/small.pdf'));
+    await page.waitForFunction(() => [...document.querySelectorAll('span')].some((n) => n.textContent === '文件已被删除或移动。'));
+    const notice = await noticeInfo();
+    assert.ok(notice && notice.count === 1 && notice.height > 0, `single inline notice: ${JSON.stringify(notice)}`);
+    assert.equal(await page.locator('iframe[data-testid="file-open-preview"]').count(), 0, 'the stale frame is retired');
+    assert.equal(await bodyHas('The file was deleted on disk'), false, 'the SDK English error never surfaces');
+  });
+
+  await test('音频真实点击试听：playAudio 收到正确 base64 与 MIME，忙碌态与试听结束可见', async () => {
+    await page.evaluate(() => { window.fixture.resetPlayCalls(); window.fixture.switchFile('/w/song.mp3'); });
+    await page.waitForSelector('[role="button"][aria-label="在 Paseo 内试听"]');
+    // The bounded panel renders a real scroll container for the list branch.
+    const scroll = await page.evaluate(() => {
+      const el = document.querySelector('[data-scrollview]');
+      if (!el) return null;
+      return { overflowY: getComputedStyle(el).overflowY, height: el.getBoundingClientRect().height };
+    });
+    assert.ok(scroll && scroll.overflowY === 'auto' && scroll.height > 0, `scroll branch: ${JSON.stringify(scroll)}`);
+    await pressButton('在 Paseo 内试听');
+    await page.waitForFunction(() => window.fixture.playCalls.length === 1);
+    const expected = Buffer.from([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4, 0x57, 0x41, 0x56, 0x45]).toString('base64');
+    const play = await page.evaluate(() => window.fixture.playCalls[0]);
+    assert.equal(play.mimeType, 'audio/mpeg');
+    assert.equal(play.base64, expected);
+    assert.ok(await bodyHas('正在读取或播放…'), 'in-flight busy label rendered');
+    await page.waitForFunction(() => (document.getElementById('root').textContent ?? '').includes('试听结束'));
+  });
+
+  await test('播放错误中文映射真实渲染可见（EncodingError → 无法解码提示，像素高度>0）', async () => {
+    await page.evaluate(() => window.fixture.failNextPlayback('decode failure', 'EncodingError'));
+    await pressButton('在 Paseo 内试听');
+    await page.waitForFunction(() => (document.getElementById('root').textContent ?? '').includes('当前设备无法解码此音频，请使用其他应用打开。'));
+    const rect = await page.evaluate(() => {
+      const el = [...document.querySelectorAll('[role="alert"]')].find((n) => n.textContent.includes('当前设备无法解码此音频'));
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { height: r.height, text: r.width > 0 };
+    });
+    assert.ok(rect && rect.height > 0, `error pixels: ${JSON.stringify(rect)}`);
+  });
+
+  await test('iOS 模拟：试听中真实点击分享不被锁，系统分享收到本机 file:// 与文件名', async () => {
+    await page.evaluate(() => { window.fixture.setPlatform('ios'); window.fixture.playbackDelayMs = 800; window.fixture.resetPlayCalls(); window.fixture.resetShareCalls(); });
+    await page.waitForSelector('[role="button"][aria-label="使用其他应用打开"]');
+    await pressButton('在 Paseo 内试听');
+    await page.waitForFunction(() => window.fixture.playCalls.length === 1);
+    // While audio is in flight, the share entry stays enabled (independent serial).
+    const share = page.locator('[role="button"][aria-label="使用其他应用打开"]');
+    assert.equal(await share.getAttribute('aria-disabled'), null, 'listen never locks share');
+    await share.click();
+    await page.waitForFunction(() => window.fixture.shareCalls.length === 1);
+    const shareCall = await page.evaluate(() => window.fixture.shareCalls[0]);
+    assert.deepEqual(shareCall.content, { url: 'file:///cache/song.mp3', title: 'song.mp3' });
+    assert.equal(shareCall.options.subject, 'song.mp3');
+    // The share completes while audio is still in flight; its message renders now
+    // (the single message field is later overwritten by the finishing audio).
+    await page.waitForFunction(() => (document.getElementById('root').textContent ?? '').includes('系统分享菜单已关闭'));
+    assert.ok(await bodyHas('正在读取或播放…'), 'audio still in flight after the share');
+    // The audio operation was NOT cancelled by the share.
+    await page.waitForFunction(() => (document.getElementById('root').textContent ?? '').includes('试听结束'));
+    await page.evaluate(() => { window.fixture.playbackDelayMs = 300; window.fixture.setPlatform('web'); });
+  });
+
+  await test('420px 窄分屏（compact）：门按钮像素完整可见，批准后 iframe ≥220 且不溢出', async () => {
+    await page.evaluate(() => { window.fixture.setCompact(true); window.fixture.switchFile('/w/big2.pdf'); });
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    const bounds = await rectOf('[data-pane-bounds]');
+    assert.ok(bounds && bounds.width === 420, `narrow bounds: ${JSON.stringify(bounds)}`);
+    const gate = await rectOf('[role="button"][aria-label="加载 PDF 预览"]');
+    assert.ok(gate && gate.height >= 52 && gate.left >= bounds.left && gate.left + gate.width <= bounds.left + bounds.width + 1, `gate inside narrow bounds: ${JSON.stringify({ gate, bounds })}`);
+    await pressButton('加载 PDF 预览');
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    const rect = await iframeRect();
+    assert.ok(rect && rect.height >= 220 && rect.width <= 420, `narrow iframe pixels: ${JSON.stringify(rect)}`);
+    const overflow = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="plugin-file-panel-safe-area"]');
+      return el.scrollWidth <= el.clientWidth + 1;
+    });
+    assert.ok(overflow, 'no horizontal overflow in the bounded narrow panel');
+    await pressButton('关闭预览');
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]', { state: 'detached' });
+  });
+
+  await test('全程零页面错误', async () => {
+    assert.deepEqual(pageErrors, []);
+  });
+
+  console.log(`[verify:ui] paseo-mobile-file-open ${count}/${count} checks PASS (real browser, bounded host shell, trusted clicks, pixel assertions)`);
+} catch (error) {
+  console.error(`[verify:ui] FAIL after ${count} checks: ${error?.stack ?? error}`);
+  process.exitCode = 1;
+} finally {
+  await page.close().catch(() => {});
+  await browser.close().catch(() => {});
+  await new Promise((r) => server.close(r));
+}

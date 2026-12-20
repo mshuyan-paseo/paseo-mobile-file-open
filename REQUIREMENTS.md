@@ -18,6 +18,8 @@
   - `tests/file-actions.test.mjs` :: `file sizes are formatted in B, KB and MB`
   - `tests/file-actions.test.mjs` :: `playbackErrorMessage explains the SDK playback errors`
   - `tests/file-actions.test.mjs` :: `toBase64 matches Node for every padding length`
+  - `tests/ui-e2e/verify-ui.mjs` :: `音频真实点击试听`
+  - `tests/ui-e2e/verify-ui.mjs` :: `播放错误中文映射真实渲染可见`
 - 手动/真机验证范围与最近实测：播放错误文案四串已于 0.22.0 web bundle 实测存在（2026-12-20 探针），0.22.1 web bundle 复核三条宿主错误文案与 createPlayAudio 实现锚点均在位（2026-12-20 派单 76-C 探针）；真机解码能力依设备而异，OVERVIEW 自述部分格式尚未逐项实机验证。
 
 ### REQ-02：网页端 PDF 20MB 自动预览门限
@@ -27,11 +29,17 @@
 - 验收场景与真实宿主契约：
   1. 恰好 20MB 自动加载，超 1 字节需手动批准；未知/非法大小不自动加载。
   2. 手动批准按文件句柄键控，retarget 不继承；大 PDF 未批准前不解析 useFileUrl。
+  3. 真实浏览器忠实 0.22.1 PluginFilePanelHost（flex:1,minHeight:0 有界壳体）中，桌面宽屏与 420px 窄分屏下：20MB+1B 首屏零 useFileUrl，真实点击「加载 PDF 预览」后 iframe 像素高度 ≥ 220，真实点击「关闭预览」回门限；换文件/磁盘变更重置批准。
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/file-actions.test.mjs` :: `the web PDF auto-preview limit is 20 MB`
   - `tests/ui-structure/file-panel.structure.test.tsx` :: `web large PDF (>20 MB) never resolves useFileUrl until approved`
   - `tests/ui-structure/file-panel.structure.test.tsx` :: `switching to another large file resets the manual approval`
+  - `tests/ui-e2e/verify-ui.mjs` :: `桌面宽屏：20MB+1B PDF 首屏零 useFileUrl`
+  - `tests/ui-e2e/verify-ui.mjs` :: `真实点击「加载 PDF 预览」`
+  - `tests/ui-e2e/verify-ui.mjs` :: `真实点击「关闭预览」回到门限态`
+  - `tests/ui-e2e/verify-ui.mjs` :: `换文件重置批准`
+  - `tests/ui-e2e/verify-ui.mjs` :: `420px 窄分屏`
 
 ### REQ-03：原生端视频/图片/文档预览与 iOS 系统分享
 - 状态：`active`
@@ -45,7 +53,8 @@
   - `tests/file-actions.test.mjs` :: `canPreview offers only PDF on the web and every kind on native clients`
   - `tests/file-actions.test.mjs` :: `shareOnIOS shares local files with their name and refuses remote URLs`
   - `tests/panel-operations.test.mjs` :: `the share sheet is not locked by a running audio preview`
-- 手动/真机验证范围与最近实测：OVERVIEW 自述 iOS 0.14.0 MP4 预览已实机确认；PDF/其他编码与网页端行为尚未逐项实机验证（最近实测日期沿用 OVERVIEW 声明，本次 51-D 未新增实机）。
+  - `tests/ui-e2e/verify-ui.mjs` :: `iOS 模拟：试听中真实点击分享不被锁`
+- 手动/真机验证范围与最近实测：最近实测日期：2026-12-20（派单 82-B2 桌面与逻辑回归实测：真实无头浏览器中有界面板壳体、PDF 门限/批准重置/删除提示、试听 base64 与错误中文映射、试听中分享不被锁均为真实点击与像素断言）。iOS 真机 MP4/HEIC/PDF 逐项走查待用户真机确认：OVERVIEW 仅自述 iOS 0.14.0 MP4 预览已由用户实机确认画面/播放控件/播放正常，未载明具体历史日期，本档案不编造历史日期；原生 WebView 解码与 iOS 系统分享 sheet 的真实画面属真机专属（hybrid），电脑端无法自动化。
 
 ### REQ-04：磁盘变更/删除与操作互斥不留失效画面
 - 状态：`active`
@@ -54,11 +63,14 @@
 - 验收场景与真实宿主契约：
   1. 删除经 handleDeleted  supersede 全部操作并写单一中文提示，SDK 英文错误不外露。
   2. 被取代的旧 audio 操作 settle 不解锁新文件 audio 锁；磁盘变更不解锁运行中 audio。
+  3. 真实浏览器中面板打开时删除夹具文件：单条中文内联提示像素可见、旧预览 iframe 收起、无英文 SDK 错误；磁盘变更收起已批准预览回门限。
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/panel-operations.test.mjs` :: `a deletion while an operation runs leaves one Chinese notice`
   - `tests/panel-operations.test.mjs` :: `a superseded audio operation settling never unlocks the new file audio lock`
   - `tests/ui-structure/file-panel.structure.test.tsx` :: `deletion shows FILE_DELETED_MESSAGE inline`
+  - `tests/ui-e2e/verify-ui.mjs` :: `磁盘变更重置手动批准`
+  - `tests/ui-e2e/verify-ui.mjs` :: `面板打开时删除夹具文件`
 
 ### REQ-05：文档现时态 SDK 版本与代码一致
 - 状态：`active`
@@ -79,6 +91,7 @@
 
 ## 需求变更记录
 
+- `2026-12-20`：派单 82-B2（R26 G7+G9）：新增真实浏览器 UI E2E 门禁 `verify:ui`（`tests/ui-e2e/`，playwright-core + react-dom 仅 devDependencies，PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1，回退系统 Edge 无头）并串入 `npm test`。忠实 0.22.1 PluginFilePanelHost 有界壳体（flex:1,minHeight:0）与 web DocumentFrame blob-only iframe 契约经真实宿主 web bundle 核验；桌面宽屏 + 420px 窄分屏下 12 项真实点击与像素断言检查连跑 5 次 0 失败。REQ-01/02/03/04 补齐真实浏览器绑定；G9：REQ-03 以诚实字面日期 2026-12-20 补齐最近实测（OVERVIEW 未载明 iOS 实机历史日期，不编造；iOS 真机逐项走查待用户确认）。
 - `2026-12-20`：派单 76-C（四机升级 Paseo 0.22.1 后 SDK 对齐，仅推 dev 不发版）：devDependency `@getpaseo/plugin` 0.22.0 → 0.22.1，lock 同步（未引入 zod-aot）；OVERVIEW.md:3 现时态 SDK 叙述同步 0.22.1，OVERVIEW Unreleased 追加 76-C 条目；REQ-05 现时态口径同步 0.22.1，REQ-01 最近实测加注 0.22.1 复核（历史 changelog 原文保留）。真实 0.22.1 宿主只读核验：21/21 锚点 PASS（含三条 playAudio 错误文案、createPlayAudio、PluginFileDeletedError）；SDK client/contracts.d.ts 与 server/lifecycle.d.ts 与 0.22.0 字节级一致。运行时零改动，测试绑定不变。
 - `2026-12-20`：派单 51-D 根治 r1-audit-G4 一项 —— REQ-05（G4-03 OVERVIEW.md:3 现时态 SDK 叙述对齐 0.22.0，保留历史 changelog）。同步建立本需求档案（Dimension 0）。
 - `2026-12-20`：首次建立 REQUIREMENTS.md，依据 OVERVIEW.md 与 r1-audit-G4.md 忠实还原 REQ-01–04 原始需求并绑定既有通过测试（历史还原条目显式标注待用户核对）。

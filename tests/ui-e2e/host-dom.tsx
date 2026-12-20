@@ -1,0 +1,229 @@
+/**
+ * Faithful DOM host doubles for the paseo-mobile-file-open real-browser UI gate
+ * (dispatch 82-B2, G7). REAL react + react-dom; client/file-panel.tsx runs UNMODIFIED.
+ *
+ * PROVENANCE / VERSION: rendered semantics verified against the installed Paseo
+ * 0.22.1 desktop web bundle (D:\software\Paseo\resources\app-dist\_expo\static\js\web):
+ *  - PluginFilePanelHost (pane bundle module 6261): BottomSafeAreaInset with
+ *    StyleSheet {container:{flex:1,minHeight:0}}, testID "plugin-file-panel-safe-area",
+ *    wrapping the plugin surface — a BOUNDED panel, not an auto-height drawer.
+ *  - DocumentFrame (web, module 2273): renders an iframe ONLY for blob: URLs;
+ *    iframe {title:"Document preview", data-testid, src, referrerPolicy:no-referrer,
+ *    style:{flex:1,minHeight:0,border:none,backgroundColor:white}}; PDF content-type
+ *    resolves to no sandbox attribute. Non-blob URLs render nothing on web.
+ *  - useFileUrl (SDK client/file.d.ts): resolves file.url() on mount, re-resolves on
+ *    disk change, surfaces PluginFileDeletedError on deletion. Every resolution is
+ *    counted here so a gated preview provably never touches the relay.
+ *  - react-native primitives render with RN base styles (View flex column /
+ *    alignItems stretch / flexShrink 0; flex:N → grow N shrink 1 basis 0%;
+ *    ScrollView flexGrow/shrink 1 + overflow auto; Pressable role/aria + onPress).
+ *
+ * Platform.OS is fixture-switchable (web/ios) to exercise the web PDF gate and the
+ * iOS share/listen independence in real DOM; the native share sheet and native
+ * WebView decoding remain device-only (REQ-03 hybrid).
+ */
+import {
+  forwardRef,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+
+// ---------------------------------------------------------------------------
+// Fixture root state
+// ---------------------------------------------------------------------------
+
+class Emitter {
+  private listeners = new Set<() => void>();
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+  emit() { for (const listener of [...this.listeners]) listener(); }
+}
+
+export type FileRecord = {
+  path: string;
+  name: string;
+  extension: string;
+  size: number;
+  mimeType: string;
+  bytes: Uint8Array;
+  deleted: boolean;
+  urlCalls: number;
+  watchers: Set<(event: { type: "changed" | "deleted" }) => void>;
+  blobUrl: string | null;
+};
+
+export const fixture = {
+  files: new Map<string, FileRecord>(),
+  fileUrlCalls: [] as string[],
+  useFileUrlHookCalls: [] as string[],
+  playCalls: [] as { base64: string; mimeType: string }[],
+  shareCalls: [] as { content: any; options: any }[],
+  playbackDelayMs: 300,
+  nextPlaybackError: null as Error | null,
+  platform: "web" as "web" | "ios" | "android",
+  platformEmitter: new Emitter(),
+  uiEmitter: new Emitter(),
+  currentPath: "" as string,
+  compact: false,
+};
+(globalThis as any).window.fixture = fixture;
+
+// ---------------------------------------------------------------------------
+// react-native primitives → real DOM with RN base styles
+// ---------------------------------------------------------------------------
+
+const PX_PROPS = new Set([
+  "width", "height", "minWidth", "minHeight", "maxWidth", "maxHeight",
+  "padding", "paddingTop", "paddingBottom", "paddingLeft", "paddingRight",
+  "paddingHorizontal", "paddingVertical", "margin", "marginTop", "marginBottom",
+  "marginLeft", "marginRight", "gap", "rowGap", "columnGap",
+  "borderRadius", "borderWidth", "fontSize", "lineHeight",
+]);
+
+export function rnStyle(style: any): any {
+  if (!style) return {};
+  const flat = Array.isArray(style) ? Object.assign({}, ...style.filter(Boolean).map(rnStyle)) : style;
+  const css: any = {};
+  for (const [key, value] of Object.entries(flat)) {
+    if (value == null) continue;
+    if (key === "flex") { css.flexGrow = value; css.flexShrink = 1; css.flexBasis = "0%"; continue; }
+    if (key === "paddingHorizontal") { css.paddingLeft = px(value); css.paddingRight = px(value); continue; }
+    if (key === "paddingVertical") { css.paddingTop = px(value); css.paddingBottom = px(value); continue; }
+    if (PX_PROPS.has(key)) { css[key] = px(value); continue; }
+    css[key] = value;
+  }
+  return css;
+}
+function px(value: unknown): any { return typeof value === "number" ? `${value}px` : value; }
+
+const VIEW_BASE: any = { boxSizing: "border-box", display: "flex", flexDirection: "column", alignItems: "stretch", flexShrink: 0, position: "relative" };
+
+export const View = forwardRef(function View({ children, style, testID, accessibilityLabel, accessibilityRole }: any, ref: any) {
+  return <div ref={ref} data-testid={testID} aria-label={accessibilityLabel} role={accessibilityRole} style={{ ...VIEW_BASE, ...rnStyle(style) }}>{children}</div>;
+});
+
+export function Text({ children, style, numberOfLines, accessibilityRole, selectable }: any) {
+  const clamp = numberOfLines != null ? {
+    display: "-webkit-box", WebkitLineClamp: numberOfLines, WebkitBoxOrient: "vertical", overflow: "hidden",
+  } : {};
+  return <span role={accessibilityRole} style={{ ...rnStyle(style), ...clamp }}>{children}</span>;
+}
+
+export function Pressable({ children, style, onPress, disabled, accessibilityLabel, accessibilityRole }: any) {
+  return (
+    <div
+      role={accessibilityRole ?? "button"}
+      aria-label={accessibilityLabel}
+      aria-disabled={disabled ? true : undefined}
+      onClick={disabled ? undefined : (event) => { event.stopPropagation(); onPress?.(event); }}
+      style={{ ...VIEW_BASE, cursor: disabled ? "default" : "pointer", ...rnStyle(style) }}
+    >
+      {children}
+    </div>
+  );
+}
+
+export function ScrollView({ children, style, contentContainerStyle, testID }: any) {
+  return (
+    <div data-testid={testID} data-scrollview style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", flexGrow: 1, flexShrink: 1, minHeight: 0, overflowY: "auto", ...rnStyle(style) }}>
+      <div style={{ display: "flex", flexDirection: "column", ...rnStyle(contentContainerStyle) }}>{children}</div>
+    </div>
+  );
+}
+
+export const Platform = {
+  get OS() { return fixture.platform; },
+  select: (options: any) => options[fixture.platform] ?? options.default,
+};
+
+export const Share = {
+  dismissedAction: "dismissedAction",
+  async share(content: any, options: any) {
+    fixture.shareCalls.push({ content, options });
+    return { action: "sharedAction" };
+  },
+};
+
+// ---------------------------------------------------------------------------
+// SDK client doubles: PluginFileDeletedError + faithful useFileUrl
+// ---------------------------------------------------------------------------
+
+export class PluginFileDeletedError extends Error {
+  constructor(message?: string) {
+    super(message);
+    this.name = "PluginFileDeletedError";
+  }
+}
+export class PluginFileConflictError extends Error {
+  constructor(message?: string) {
+    super(message);
+    this.name = "PluginFileConflictError";
+  }
+}
+
+export function useFileUrl(file: any) {
+  const [state, setState] = useState<any>({ status: "loading" });
+  useEffect(() => {
+    let active = true;
+    fixture.useFileUrlHookCalls.push(file.path);
+    setState({ status: "loading" });
+    const resolve = () => {
+      fixture.fileUrlCalls.push(file.path);
+      file.url().then(
+        (url: string) => { if (active) setState({ status: "ready", url }); },
+        (error: unknown) => { if (active) setState({ status: "error", error }); },
+      );
+    };
+    resolve();
+    const unwatch = file.watch((event: any) => {
+      if (!active) return;
+      if (event.type === "deleted") {
+        setState({ status: "error", error: new PluginFileDeletedError("The file was deleted on disk.") });
+      } else {
+        resolve();
+      }
+    });
+    return () => { active = false; unwatch(); };
+  }, [file]);
+  return state;
+}
+
+// ---------------------------------------------------------------------------
+// SDK ui doubles: DocumentFrame (web blob-only iframe), Loading, ScrollView
+// ---------------------------------------------------------------------------
+
+export function DocumentFrame({ url, testID }: { url: string; testID?: string }) {
+  // Host web contract: only blob: URLs render; PDF content-type → no sandbox.
+  if (!url.startsWith("blob:")) return null;
+  return (
+    <iframe
+      title="Document preview"
+      data-testid={testID}
+      src={url}
+      referrerPolicy="no-referrer"
+      style={{ flex: 1, minHeight: 0, border: "none", backgroundColor: "white", width: "100%" }}
+    />
+  );
+}
+
+export function Loading() {
+  return <div role="status" data-loading style={{ flex: 1, minHeight: 120, display: "flex", alignItems: "center", justifyContent: "center", color: "#666" }}>加载中…</div>;
+}
+
+// ---------------------------------------------------------------------------
+// Host PluginFilePanelHost shell (0.22.1 bounded panel contract)
+// ---------------------------------------------------------------------------
+
+export function PluginFilePanelHost({ children }: { children?: ReactNode }) {
+  return (
+    <div data-testid="plugin-file-panel-safe-area" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+      {children}
+    </div>
+  );
+}
+
+export { useSyncExternalStore };

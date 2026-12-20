@@ -1,0 +1,143 @@
+/**
+ * Real-browser fixture for paseo-mobile-file-open (dispatch 82-B2, G7).
+ *
+ * Renders the production FilePanel inside the faithful 0.22.1 PluginFilePanelHost
+ * bounded shell ({flex:1,minHeight:0}, testID plugin-file-panel-safe-area) at
+ * desktop width AND a 420px narrow split. File handles implement the SDK
+ * PluginFile contract (url/readBytes/watch); url() mints real blob: URLs so the
+ * faithful web DocumentFrame renders a real iframe. `size` is host stat metadata
+ * (the 20MB+1B gate fixture serves a minimal real PDF payload as the cached bytes).
+ *
+ * playAudio is the client capability double: it records {base64,mimeType}, plays
+ * for a configurable window (observable in-flight state) and can inject the real
+ * SDK playback errors. Share is the iOS system-sheet double. Native decoding and
+ * the real iOS share sheet remain device-only (REQ-03 hybrid).
+ */
+import { useSyncExternalStore } from "react";
+import { createRoot } from "react-dom/client";
+import { FilePanel } from "../../client/file-panel.tsx";
+import { PluginFilePanelHost, fixture, type FileRecord } from "./host-dom.tsx";
+
+// Minimal but real PDF payload for the cached blob (layout/gate fixture).
+const PDF_BYTES = new TextEncoder().encode(
+  "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n" +
+  "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>endobj\ntrailer<</Size 4/Root 1 0 R>>\n%%EOF",
+);
+const AUDIO_BYTES = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4, 0x57, 0x41, 0x56, 0x45]);
+
+function makeFile(init: { path: string; name: string; extension: string; size: number; mimeType: string; bytes?: Uint8Array }) {
+  const record: FileRecord = {
+    ...init,
+    bytes: init.bytes ?? (init.extension === "pdf" ? PDF_BYTES : AUDIO_BYTES),
+    deleted: false,
+    urlCalls: 0,
+    watchers: new Set(),
+    blobUrl: null,
+  };
+  fixture.files.set(record.path, record);
+  const file = {
+    path: record.path,
+    name: record.name,
+    extension: record.extension,
+    size: record.size,
+    modifiedAt: "2026-12-20T00:00:00Z",
+    mimeType: record.mimeType,
+    readText: async () => new TextDecoder().decode(record.bytes),
+    readBytes: async () => {
+      if (record.deleted) throw Object.assign(new Error("The file was deleted on disk."), { name: "PluginFileDeletedError" });
+      return record.bytes;
+    },
+    url: async () => {
+      record.urlCalls += 1;
+      if (record.deleted) throw Object.assign(new Error("The file was deleted on disk."), { name: "PluginFileDeletedError" });
+      // Web Paseo serves blob: cache URLs (DocumentFrame renders them); native
+      // clients serve file:// cache URLs (the iOS share sheet requires them).
+      if (fixture.platform !== "web") return `file:///cache/${record.name}`;
+      if (!record.blobUrl) record.blobUrl = URL.createObjectURL(new Blob([record.bytes as BlobPart], { type: record.mimeType }));
+      return record.blobUrl;
+    },
+    writeText: async () => {},
+    writeBytes: async () => {},
+    watch(listener: (event: any) => void) {
+      record.watchers.add(listener);
+      return () => { record.watchers.delete(listener); };
+    },
+  };
+  return { file, record };
+}
+
+const bigPdf = makeFile({ path: "/w/big.pdf", name: "big.pdf", extension: "pdf", size: 20 * 1024 * 1024 + 1, mimeType: "application/pdf" });
+const bigPdf2 = makeFile({ path: "/w/big2.pdf", name: "big2.pdf", extension: "pdf", size: 20 * 1024 * 1024 + 2, mimeType: "application/pdf" });
+const smallPdf = makeFile({ path: "/w/small.pdf", name: "small.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
+const song = makeFile({ path: "/w/song.mp3", name: "song.mp3", extension: "mp3", size: 1024, mimeType: "audio/mpeg" });
+
+fixture.currentPath = bigPdf.file.path;
+const fileHandles = new Map<string, any>([
+  [bigPdf.file.path, bigPdf.file],
+  [bigPdf2.file.path, bigPdf2.file],
+  [smallPdf.file.path, smallPdf.file],
+  [song.file.path, song.file],
+]);
+function fileByPath(path: string) { return fileHandles.get(path); }
+
+// ---- client capability doubles ----
+const playAudio = async (audio: { base64: string; mimeType: string }) => {
+  fixture.playCalls.push(audio);
+  await new Promise((resolve) => setTimeout(resolve, fixture.playbackDelayMs));
+  if (fixture.nextPlaybackError) {
+    const error = fixture.nextPlaybackError;
+    fixture.nextPlaybackError = null;
+    throw error;
+  }
+};
+
+// ---- fixture controls ----
+let version = 0;
+const bump = () => { version += 1; fixture.uiEmitter.emit(); };
+fixture.switchFile = (path: string) => { fixture.currentPath = path; bump(); };
+fixture.setPlatform = (os: "web" | "ios" | "android") => { fixture.platform = os; fixture.platformEmitter.emit(); bump(); };
+fixture.setCompact = (compact: boolean) => { fixture.compact = compact; bump(); };
+fixture.emitChanged = (path: string) => { for (const watcher of [...fixture.files.get(path)!.watchers]) watcher({ type: "changed" }); };
+fixture.deleteFile = (path: string) => {
+  const record = fixture.files.get(path)!;
+  record.deleted = true;
+  for (const watcher of [...record.watchers]) watcher({ type: "deleted" });
+};
+fixture.failNextPlayback = (message: string, name = "Error") => {
+  fixture.nextPlaybackError = Object.assign(new Error(message), { name });
+};
+fixture.resetPlayCalls = () => { fixture.playCalls.length = 0; };
+fixture.resetShareCalls = () => { fixture.shareCalls.length = 0; };
+fixture.resetUrlCalls = () => { fixture.fileUrlCalls.length = 0; fixture.useFileUrlHookCalls.length = 0; };
+
+const theme = {
+  colors: {
+    surface0: "#ffffff", surface1: "#f5f5f5", surface2: "#eeeeee",
+    foreground: "#111111", foregroundMuted: "#666666", border: "#cccccc",
+    statusDanger: "#c62828", accent: "#20744a", accentForeground: "#ffffff",
+  },
+  fontSize: { sm: 13, base: 14, lg: 18 },
+};
+
+function App() {
+  useSyncExternalStore(fixture.uiEmitter.subscribe, () => version);
+  useSyncExternalStore(fixture.platformEmitter.subscribe, () => fixture.platform);
+  const file = fileByPath(fixture.currentPath);
+  return (
+    <div data-host-app style={{ height: "100vh", display: "flex", flexDirection: "column", alignItems: "center", backgroundColor: "#ececec" }}>
+      <div data-pane-bounds style={{ boxSizing: "border-box", width: fixture.compact ? 420 : 900, height: 800, display: "flex", flexDirection: "column", backgroundColor: "#fff", border: "1px solid #bbb" }}>
+        <PluginFilePanelHost>
+          <FilePanel
+            file={file}
+            theme={theme as any}
+            layout={{ compact: fixture.compact, platform: fixture.platform } as any}
+            playAudio={playAudio}
+          />
+        </PluginFilePanelHost>
+      </div>
+    </div>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(<App />);
+fixture.mounted = true;
