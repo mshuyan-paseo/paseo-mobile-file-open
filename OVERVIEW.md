@@ -1,6 +1,6 @@
 # 文件打开与试听
 
-在文件面板中为视频、PDF、图片与 Office 类文档提供应用内预览，为常见音频提供应用内试听，并在 iOS 上通过系统分享“使用其他应用打开”。文件经已有连接传到本机缓存，无需公开下载地址。这是纯客户端插件：Paseo 只加载 `index.client.tsx`，不会为它启动服务端进程，提供文件的主机不需要任何额外设置。需要 Paseo 0.21.5 及以上（清单要求 `>=0.21.5`；SDK 对齐 `0.22.0`）。
+在文件面板中为视频、PDF、图片与 Office 类文档提供应用内预览，为常见音频提供应用内试听，并在 iOS 上通过系统分享“使用其他应用打开”。文件经已有连接传到本机缓存，无需公开下载地址。这是纯客户端插件：Paseo 只加载 `index.client.tsx`，不会为它启动服务端进程，提供文件的主机不需要任何额外设置。需要 Paseo 0.21.5 及以上（清单要求 `>=0.21.5`；SDK 对齐 `0.22.1`）。
 
 WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听”，应用内直听上限 10 MB（超过时提示使用“其他应用打开”，避免把大文件整体经中继搬运并以 base64 驻留内存），实际播放取决于设备解码能力。音频输出在开始播放时才绑定，打开文件不会占用音频设备。网页端的浏览器要求播放由用户点击触发；若浏览器拒绝了播放，面板会提示再点一次。设备无法解码时会提示改用其他应用打开。
 
@@ -17,6 +17,7 @@ WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听
 ## Unreleased
 
 - Dispatch 65-E (C1/C2/C6): synced check-docs / check-log-sanitize gates and the precise check-requirements skip-detection; configured paseoGates.sanitizers; added the missing v0.2.7 version note below (C1 drift fix).
+- 派单 76-C：SDK 对齐 Paseo `0.22.1`（devDependency `@getpaseo/plugin` 对齐 `0.22.1`，由 0.22.0 升级，lock 同步，未引入 `zod-aot`），运行时零改动；清单要求保持 `>=0.21.5`。真实 `0.22.1` 宿主只读核验：21/21 锚点 PASS（含三条 playAudio 错误文案、`createPlayAudio` 实现锚点与 `PluginFileDeletedError`）；SDK `client/contracts.d.ts` 与 `server/lifecycle.d.ts` 与 0.22.0 字节级一致。OVERVIEW 现时态 SDK 叙述同步 `0.22.1`（REQ-05）。
 
 ## v0.2.7 变化
 

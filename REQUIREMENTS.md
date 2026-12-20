@@ -18,7 +18,7 @@
   - `tests/file-actions.test.mjs` :: `file sizes are formatted in B, KB and MB`
   - `tests/file-actions.test.mjs` :: `playbackErrorMessage explains the SDK playback errors`
   - `tests/file-actions.test.mjs` :: `toBase64 matches Node for every padding length`
-- 手动/真机验证范围与最近实测：播放错误文案四串已于 0.22.0 web bundle 实测存在（2026-12-20 探针）；真机解码能力依设备而异，OVERVIEW 自述部分格式尚未逐项实机验证。
+- 手动/真机验证范围与最近实测：播放错误文案四串已于 0.22.0 web bundle 实测存在（2026-12-20 探针），0.22.1 web bundle 复核三条宿主错误文案与 createPlayAudio 实现锚点均在位（2026-12-20 派单 76-C 探针）；真机解码能力依设备而异，OVERVIEW 自述部分格式尚未逐项实机验证。
 
 ### REQ-02：网页端 PDF 20MB 自动预览门限
 - 状态：`active`
@@ -63,11 +63,11 @@
 ### REQ-05：文档现时态 SDK 版本与代码一致
 - 状态：`active`
 - 来源：用户原始指令（2026-12-20 派单 51-D G4-03，依据 r1-audit-G4.md）。
-- 原始需求：维护者按 OVERVIEW 核对升级时，现时态 SDK 叙述应与 package.json 实际 pin 一致（0.22.0），历史 changelog 原文保留。
+- 原始需求：维护者按 OVERVIEW 核对升级时，现时态 SDK 叙述应与 package.json 实际 pin 一致（0.22.1），历史 changelog 原文保留。
 - 验收场景与真实宿主契约：
-  1. OVERVIEW 首段 SDK 叙述为 0.22.0；v0.2.4/v0.2.0 历史条目不改。
+  1. OVERVIEW 首段 SDK 叙述为 0.22.1；v0.2.4/v0.2.0 历史条目不改。
 - 验证级别：`manual-only`
-- 自动化验证：无（文档一致性核对；最近实测 2026-12-20 人工核对 OVERVIEW.md:3 与 package.json devDependency 一致，历史 changelog 保留）。
+- 自动化验证：无（文档一致性核对；最近实测 2026-12-20 派单 76-C 人工核对 OVERVIEW.md:3 与 package.json devDependency 一致（0.22.1），历史 changelog 保留）。
 - 无法自动化的具体原因：文档现时态叙述与历史条目区分属语义核对，非运行时单测可覆盖。
 
 ## 非目标与显式取舍
@@ -79,5 +79,6 @@
 
 ## 需求变更记录
 
+- `2026-12-20`：派单 76-C（四机升级 Paseo 0.22.1 后 SDK 对齐，仅推 dev 不发版）：devDependency `@getpaseo/plugin` 0.22.0 → 0.22.1，lock 同步（未引入 zod-aot）；OVERVIEW.md:3 现时态 SDK 叙述同步 0.22.1，OVERVIEW Unreleased 追加 76-C 条目；REQ-05 现时态口径同步 0.22.1，REQ-01 最近实测加注 0.22.1 复核（历史 changelog 原文保留）。真实 0.22.1 宿主只读核验：21/21 锚点 PASS（含三条 playAudio 错误文案、createPlayAudio、PluginFileDeletedError）；SDK client/contracts.d.ts 与 server/lifecycle.d.ts 与 0.22.0 字节级一致。运行时零改动，测试绑定不变。
 - `2026-12-20`：派单 51-D 根治 r1-audit-G4 一项 —— REQ-05（G4-03 OVERVIEW.md:3 现时态 SDK 叙述对齐 0.22.0，保留历史 changelog）。同步建立本需求档案（Dimension 0）。
 - `2026-12-20`：首次建立 REQUIREMENTS.md，依据 OVERVIEW.md 与 r1-audit-G4.md 忠实还原 REQ-01–04 原始需求并绑定既有通过测试（历史还原条目显式标注待用户核对）。
