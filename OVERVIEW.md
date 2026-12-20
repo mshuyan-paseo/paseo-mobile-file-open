@@ -14,7 +14,7 @@ WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听
 
 原生 iOS 0.14.0 上的 MP4 预览已由用户实机确认画面、播放控件及播放正常。PDF、其他编码/格式以及网页端行为尚未逐项实机验证；不兼容时仍可外部打开。Windows 默认程序打开插件保持独立。
 
-## Unreleased
+## v0.2.8（2026-12-20）
 
 - 派单 99-Master（R31）：宿主底线 `>=0.21.5` → `>=0.22.0`（paseo-plugin.json 与 OVERVIEW 现时态同步，历史条目原文保留）；同步共享母版门禁 G1-11（release.mjs 在 build:check 后强制 check-host-compile.mjs --managed-install，非零退出阻断发版）与 G1-12（check-log-sanitize.mjs 扫描扩展至 process.stdout/stderr.write）。仅推 dev 不发版，插件运行时零改动。
 - 派单 82-B2（R26 G7+G9）：新增真实浏览器 UI 交互 E2E 门禁 `verify:ui` 并串入 `npm test`（`tests/ui-e2e/`）。仅 devDependencies 添加 `playwright-core` + `react-dom`（安装跳过浏览器下载，回退系统 Microsoft Edge 无头，`CA_BROWSER_CHANNEL` 可覆盖），运行时零依赖污染。在忠实 Paseo 0.22.1 `PluginFilePanelHost` 有界壳体（`flex:1,minHeight:0`，经真实宿主 web bundle 核验）中渲染生产 `FilePanel`，桌面宽屏与 420px 窄分屏双视口：20MB+1B PDF 首屏零 `useFileUrl`、真实点击加载后 iframe 像素高度 ≥220、关闭回门限、换文件/磁盘变更重置批准、删除单条中文内联提示且旧预览收起、音频真实点击试听（base64/MIME 正确）、播放错误中文映射像素可见、试听中分享不被锁，12 项真实点击与像素断言检查。REQUIREMENTS.md REQ-01/02/03/04 同步补齐真实浏览器绑定；REQ-03 以诚实字面日期 2026-12-20 补齐最近实测（iOS 真机 MP4/HEIC/PDF 逐项走查待用户真机确认，不编造历史日期）。
