@@ -14,7 +14,7 @@ WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听
 
 原生 iOS 0.14.0 上的 MP4 预览已由用户实机确认画面、播放控件及播放正常。PDF、其他编码/格式以及网页端行为尚未逐项实机验证；不兼容时仍可外部打开。Windows 默认程序打开插件保持独立。
 
-## Unreleased
+## v0.2.9（2026-12-21）
 
 - 派单 120-D（0.22.2 先红后绿根治，仅推 dev 不发版）：
   - `G3-MFO-01`（必修）：`package.json` 的 `@getpaseo/plugin` 精确升至 `0.22.2` 并同步 `package-lock.json`；`requirements.paseo` 保持 `>=0.22.0`；同步更新 `OVERVIEW.md`、`REQUIREMENTS.md`（`REQ-05`）与 `tests/ui-e2e/{host-dom.tsx,fixture.tsx,verify-ui.mjs}` 版本注释及共享门禁母版（`check-docs.mjs`、`check-log-sanitize.mjs`）；同步 `ui-doubles.tsx` 补齐 SDK `0.22.2` 新增 `SidebarFooterIcon` 导出。
