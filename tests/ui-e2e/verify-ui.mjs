@@ -1,7 +1,7 @@
 /**
  * verify:ui — paseo-mobile-file-open real-browser E2E gate (dispatch 82-B2, G7).
  *
- * Renders the production FilePanel inside the faithful 0.22.1 PluginFilePanelHost
+ * Renders the production FilePanel inside the faithful 0.22.2 PluginFilePanelHost
  * bounded shell ({flex:1,minHeight:0}) at desktop width AND a 420px narrow split.
  * Real trusted clicks drive the web PDF 20MB gate (zero useFileUrl before approval,
  * iframe pixels ≥220 after, close back to gate), disk-change/file-switch approval
@@ -141,6 +141,25 @@ try {
     assert.ok(notice && notice.count === 1 && notice.height > 0, `single inline notice: ${JSON.stringify(notice)}`);
     assert.equal(await page.locator('iframe[data-testid="file-open-preview"]').count(), 0, 'the stale frame is retired');
     assert.equal(await bodyHas('The file was deleted on disk'), false, 'the SDK English error never surfaces');
+    const leftoverBox = await page.evaluate(() => [...document.querySelectorAll('div')].some((el) => el.style.minHeight === '220px'));
+    assert.equal(leftoverBox, false, 'G3-MFO-02: deleted small web PDF must not leave an empty 220px bordered container');
+  });
+
+  await test('G3-MFO-02 大 PDF 删除后收起「加载 PDF 预览」按钮与 220px 占位框，磁盘恢复后可重现门限', async () => {
+    await page.evaluate(() => { window.fixture.switchFile('/w/big.pdf'); });
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    await page.evaluate(() => window.fixture.deleteFile('/w/big.pdf'));
+    await page.waitForFunction(() => [...document.querySelectorAll('span')].some((n) => n.textContent === '文件已被删除或移动。'));
+    const notice = await noticeInfo();
+    assert.ok(notice && notice.count === 1 && notice.height > 0, `single inline notice for large PDF: ${JSON.stringify(notice)}`);
+    assert.equal(await page.locator('[role="button"][aria-label="加载 PDF 预览"]').count(), 0, 'deleted large PDF must hide load button');
+    assert.equal(await page.locator('[role="button"][aria-label="关闭预览"]').count(), 0, 'deleted large PDF must hide close button');
+    assert.equal(await page.locator('iframe[data-testid="file-open-preview"]').count(), 0);
+    const leftoverBox = await page.evaluate(() => [...document.querySelectorAll('div')].some((el) => el.style.minHeight === '220px'));
+    assert.equal(leftoverBox, false, 'deleted large web PDF must not leave an empty 220px bordered container');
+    // Restore the fixture file and emit changed -> gate button returns.
+    await page.evaluate(() => { window.fixture.files.get('/w/big.pdf').deleted = false; window.fixture.emitChanged('/w/big.pdf'); });
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
   });
 
   await test('音频真实点击试听：playAudio 收到正确 base64 与 MIME，忙碌态与试听结束可见', async () => {

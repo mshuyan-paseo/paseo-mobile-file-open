@@ -1,11 +1,12 @@
 import type { PluginFile } from '@getpaseo/plugin/client';
-import { AUDIO_PREVIEW_LIMIT_BYTES, audioMime, formatFileSize, playbackErrorMessage, previewLocalFile, shareOnIOS, toBase64 } from '../shared/file-actions.ts';
+import { AUDIO_PREVIEW_LIMIT_BYTES, audioMime, formatFileSize, playbackErrorMessage, previewLocalFile, sanitizeUiErrorMessage, shareOnIOS, toBase64 } from '../shared/file-actions.ts';
 
 export type AudioSource = { base64: string; mimeType: string };
 /** One independent flag per operation: a running share never masks an audio preview. */
 export type Operation = 'share' | 'audio' | 'preview';
 export type PanelState = {
   busy: Record<Operation, boolean>;
+  deleted: boolean;
   error: string;
   message: string;
   previewUrl: string | null;
@@ -27,6 +28,7 @@ export type PanelOperationsDeps = {
 
 export const EMPTY_PANEL_STATE: PanelState = {
   busy: { share: false, audio: false, preview: false },
+  deleted: false,
   error: '',
   message: '',
   previewUrl: null,
@@ -99,6 +101,7 @@ export function createPanelOperations(
     view.set({
       ...(retirePreview ? { previewUrl: null } : {}),
       busy: busyState(),
+      deleted: false,
       error: '',
       message: '',
     });
@@ -109,7 +112,7 @@ export function createPanelOperations(
    */
   function handleDeleted(): void {
     supersedeAll();
-    view.set({ previewUrl: null, busy: busyState(), error: '', message: FILE_DELETED_MESSAGE });
+    view.set({ previewUrl: null, busy: busyState(), deleted: true, error: '', message: FILE_DELETED_MESSAGE });
   }
   /** Unmount: results of running operations are no longer shown. */
   function invalidate(): void { supersedeAll(); }
@@ -142,11 +145,18 @@ export function createPanelOperations(
         // operations were created.
         const mime = audioMime(file.extension);
         if (!mime || !current.playAudio) throw new Error('此格式或当前客户端不支持应用内试听，请使用其他应用打开。');
+        if (!Number.isFinite(file.size) || file.size < 0) {
+          throw new Error('无法确认音频文件大小，已拒绝应用内试听，请使用“其他应用打开”试听。');
+        }
         if (file.size > AUDIO_PREVIEW_LIMIT_BYTES) {
           throw new Error(`音频 ${formatFileSize(file.size)}，超过 ${formatFileSize(AUDIO_PREVIEW_LIMIT_BYTES)} 的应用内试听上限，请使用“其他应用打开”试听。`);
         }
         const bytes = await file.readBytes();
         if (!active()) return;
+        // Re-check actual byteLength: file.size is cached stat metadata and may lag or grow before readBytes().
+        if (bytes.byteLength > AUDIO_PREVIEW_LIMIT_BYTES) {
+          throw new Error(`音频 ${formatFileSize(bytes.byteLength)}，超过 ${formatFileSize(AUDIO_PREVIEW_LIMIT_BYTES)} 的应用内试听上限，请使用“其他应用打开”试听。`);
+        }
         await current.playAudio({ base64: toBase64(bytes), mimeType: mime });
         if (active()) view.set({ message: '试听结束' });
       }
@@ -160,7 +170,7 @@ export function createPanelOperations(
         handleDeleted();
         return;
       }
-      if (active()) view.set({ error: kind === 'audio' ? playbackErrorMessage(error) : error instanceof Error ? error.message : String(error) });
+      if (active()) view.set({ error: kind === 'audio' ? playbackErrorMessage(error) : sanitizeUiErrorMessage(error) });
     } finally {
       // A superseded operation must not touch the busy lock: whoever superseded
       // it (supersedeAll / dropPreview / handleChanged / handleDeleted) already

@@ -1,7 +1,7 @@
 # 文件打开与试听 — 原始需求档案
 
 - 插件 ID：`paseo-mobile-file-open`
-- 最后更新：`2026-12-20`
+- 最后更新：`2026-12-21`
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
 ## 需求条目
@@ -11,13 +11,17 @@
 - 来源：历史提交与文档还原（待用户核对）—— `OVERVIEW.md`、`shared/file-actions.ts`、`client/panel-operations.ts`。
 - 原始需求：用户为 wav/mp3/m4a 等常见音频点「在 Paseo 内试听」即应用内直听；超过 10MB 提示改用其他应用打开，避免大文件经中继搬运并以 base64 驻留内存；浏览器需用户点击触发播放，设备无法解码时提示改用其他应用。
 - 验收场景与真实宿主契约：
-  1. 恰好 10MB 仍可试听，超限在读取前即拒绝（不 readBytes）；播放错误串与真实宿主 playAudio 文案一致并映射中文。
+  1. 恰好 10MB 仍可试听，超限及非有限/负 `file.size` 在读取前即拒绝（不 readBytes），`readBytes()` 返回后立即复核 `bytes.byteLength` 防 `file.size` 滞后/增大绕过；播放错误串与真实宿主 playAudio 文案一致并映射中文，未知前端错误经 `sanitizeUiErrorMessage` 单行压缩、脱敏与限长 300 字符。
   2. base64 编码（原生/btoa/纯 JS 三通道）与 Node 逐字节等价。
 - 验证级别：`hybrid`
 - 自动化验证：
   - `tests/file-actions.test.mjs` :: `file sizes are formatted in B, KB and MB`
   - `tests/file-actions.test.mjs` :: `playbackErrorMessage explains the SDK playback errors`
   - `tests/file-actions.test.mjs` :: `toBase64 matches Node for every padding length`
+  - `tests/file-actions.test.mjs` :: `G3-MFO-04: sanitizeUiErrorMessage collapses lines, redacts URL creds/query/tokens and caps length`
+  - `tests/panel-operations.test.mjs` :: `G3-MFO-03: audio limit is re-checked after readBytes() when cached file.size is stale or grew`
+  - `tests/panel-operations.test.mjs` :: `G3-MFO-03: non-finite or negative file.size is rejected before readBytes()`
+  - `tests/panel-operations.test.mjs` :: `G3-MFO-04: non-audio errors from preview/share are single-line, redacted and capped`
   - `tests/ui-e2e/verify-ui.mjs` :: `音频真实点击试听`
   - `tests/ui-e2e/verify-ui.mjs` :: `播放错误中文映射真实渲染可见`
 - 手动/真机验证范围与最近实测：播放错误文案四串已于 0.22.0 web bundle 实测存在（2026-12-20 探针），0.22.1 web bundle 复核三条宿主错误文案与 createPlayAudio 实现锚点均在位（2026-12-20 派单 76-C 探针）；真机解码能力依设备而异，OVERVIEW 自述部分格式尚未逐项实机验证。
@@ -71,15 +75,17 @@
   - `tests/ui-structure/file-panel.structure.test.tsx` :: `deletion shows FILE_DELETED_MESSAGE inline`
   - `tests/ui-e2e/verify-ui.mjs` :: `磁盘变更重置手动批准`
   - `tests/ui-e2e/verify-ui.mjs` :: `面板打开时删除夹具文件`
+  - `tests/ui-e2e/verify-ui.mjs` :: `G3-MFO-02 大 PDF 删除后收起「加载 PDF 预览」按钮与 220px 占位框`
+  - `tests/ui-structure/file-panel.structure.test.tsx` :: `G3-MFO-02 deleting a large web PDF hides the load button and the 220px preview container`
 
 ### REQ-05：文档现时态 SDK 版本与代码一致
 - 状态：`active`
 - 来源：用户原始指令（2026-12-20 派单 51-D G4-03，依据 r1-audit-G4.md）。
-- 原始需求：维护者按 OVERVIEW 核对升级时，现时态 SDK 叙述应与 package.json 实际 pin 一致（0.22.1），历史 changelog 原文保留。
+- 原始需求：维护者按 OVERVIEW 核对升级时，现时态 SDK 叙述应与 package.json 实际 pin 一致（0.22.2），历史 changelog 原文保留。
 - 验收场景与真实宿主契约：
-  1. OVERVIEW 首段 SDK 叙述为 0.22.1；v0.2.4/v0.2.0 历史条目不改。
+  1. OVERVIEW 首段 SDK 叙述为 0.22.2；v0.2.8/v0.2.4/v0.2.0 历史条目不改。
 - 验证级别：`manual-only`
-- 自动化验证：无（文档一致性核对；最近实测 2026-12-20 派单 76-C 人工核对 OVERVIEW.md:3 与 package.json devDependency 一致（0.22.1），历史 changelog 保留）。
+- 自动化验证：无（文档一致性核对；最近实测 2026-12-21 派单 120-D 人工核对 OVERVIEW.md:3 与 package.json devDependency 一致（0.22.2），历史 changelog 保留）。
 - 无法自动化的具体原因：文档现时态叙述与历史条目区分属语义核对，非运行时单测可覆盖。
 
 ## 非目标与显式取舍
@@ -90,6 +96,8 @@
 - 本次 51-D 仅推 dev，不发版、不改版本号、不动 main、不打 tag、不安装/重载插件或重启 Paseo。
 
 ## 需求变更记录
+
+- `2026-12-21`（派单 120-D）：仅推 dev 不发版，根治 `audit-117-g3.md` §2.4 五项并定向同步共享门禁母版（`check-docs.mjs`、`check-log-sanitize.mjs`）。`G3-MFO-01`：SDK 精确对齐 `@getpaseo/plugin` `0.22.2` 并同步 lockfile，`requirements.paseo` 保持 `>=0.22.0`，同步 OVERVIEW/REQ-05 及 `tests/ui-e2e/*` 注释。`G3-MFO-02`：维护绑定 `file` 的删除态标志，Web PDF 删除后小/大分支均彻底收起 220px 边框占位框及「加载 PDF 预览」「关闭预览」按钮。`G3-MFO-03`：音频试听预检查补 `Number.isFinite`/非负，并在 `readBytes()` 返回后立即复核 `bytes.byteLength` 防滞后/增长绕过。`G3-MFO-04`：`shared/file-actions.ts` 新增 `sanitizeUiErrorMessage` 统一压缩单行、脱敏 URL 凭据/查询串与常见令牌、限长 300 字符。`G3-MFO-05`：`index.client.tsx` 移除过时 `>=0.21.5`/`>=0.21.2` 注释。先红后绿（红基线 `artifacts/self-check-0222/fix-120-d/red-baseline.log`）。
 
 - `2026-12-20`：派单 82-B2（R26 G7+G9）：新增真实浏览器 UI E2E 门禁 `verify:ui`（`tests/ui-e2e/`，playwright-core + react-dom 仅 devDependencies，PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1，回退系统 Edge 无头）并串入 `npm test`。忠实 0.22.1 PluginFilePanelHost 有界壳体（flex:1,minHeight:0）与 web DocumentFrame blob-only iframe 契约经真实宿主 web bundle 核验；桌面宽屏 + 420px 窄分屏下 12 项真实点击与像素断言检查连跑 5 次 0 失败。REQ-01/02/03/04 补齐真实浏览器绑定；G9：REQ-03 以诚实字面日期 2026-12-20 补齐最近实测（OVERVIEW 未载明 iOS 实机历史日期，不编造；iOS 真机逐项走查待用户确认）。
 - `2026-12-20`：派单 76-C（四机升级 Paseo 0.22.1 后 SDK 对齐，仅推 dev 不发版）：devDependency `@getpaseo/plugin` 0.22.0 → 0.22.1，lock 同步（未引入 zod-aot）；OVERVIEW.md:3 现时态 SDK 叙述同步 0.22.1，OVERVIEW Unreleased 追加 76-C 条目；REQ-05 现时态口径同步 0.22.1，REQ-01 最近实测加注 0.22.1 复核（历史 changelog 原文保留）。真实 0.22.1 宿主只读核验：21/21 锚点 PASS（含三条 playAudio 错误文案、createPlayAudio、PluginFileDeletedError）；SDK client/contracts.d.ts 与 server/lifecycle.d.ts 与 0.22.0 字节级一致。运行时零改动，测试绑定不变。

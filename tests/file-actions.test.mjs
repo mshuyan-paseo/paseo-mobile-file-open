@@ -194,3 +194,17 @@ test('shareOnIOS shares local files with their name and refuses remote URLs', as
   );
   assert.equal(calls.length, 1);
 });
+
+test('G3-MFO-04: sanitizeUiErrorMessage collapses lines, redacts URL creds/query/tokens and caps length', async () => {
+  const mod = await import('../shared/file-actions.ts');
+  assert.equal(typeof mod.sanitizeUiErrorMessage, 'function', 'shared sanitizeUiErrorMessage must be exported');
+  const fakeGh = 'ghp_' + 'A'.repeat(24);
+  const fakeSk = 'sk-' + 'B'.repeat(24);
+  const raw = new Error(`line1\nline2 https://user:pass@example.com/a/b?sig=xyz&k=1 Bearer tok_12345678 ${fakeGh} ${fakeSk} api_key=mysecret ` + 'z'.repeat(400));
+  const cleaned = mod.sanitizeUiErrorMessage(raw);
+  assert.ok(!cleaned.includes('\n') && !cleaned.includes('\r'));
+  for (const forbidden of ['user:pass', 'pass@', 'sig=xyz', 'tok_12345678', fakeGh, fakeSk, 'mysecret']) {
+    assert.ok(!cleaned.includes(forbidden), `must redact ${forbidden}: ${cleaned}`);
+  }
+  assert.ok(cleaned.length <= 300, `must cap at 300 chars, got ${cleaned.length}`);
+});

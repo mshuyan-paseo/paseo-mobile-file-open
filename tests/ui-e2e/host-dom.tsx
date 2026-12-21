@@ -3,7 +3,7 @@
  * (dispatch 82-B2, G7). REAL react + react-dom; client/file-panel.tsx runs UNMODIFIED.
  *
  * PROVENANCE / VERSION: rendered semantics verified against the installed Paseo
- * 0.22.1 desktop web bundle (D:\software\Paseo\resources\app-dist\_expo\static\js\web):
+ * 0.22.2 desktop web bundle (D:\software\Paseo\resources\app-dist\_expo\static\js\web):
  *  - PluginFilePanelHost (pane bundle module 6261): BottomSafeAreaInset with
  *    StyleSheet {container:{flex:1,minHeight:0}}, testID "plugin-file-panel-safe-area",
  *    wrapping the plugin surface — a BOUNDED panel, not an auto-height drawer.
@@ -215,7 +215,7 @@ export function Loading() {
 }
 
 // ---------------------------------------------------------------------------
-// Host PluginFilePanelHost shell (0.22.1 bounded panel contract)
+// Host PluginFilePanelHost shell (0.22.2 bounded panel contract)
 // ---------------------------------------------------------------------------
 
 export function PluginFilePanelHost({ children }: { children?: ReactNode }) {

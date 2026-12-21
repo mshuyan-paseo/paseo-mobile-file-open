@@ -431,3 +431,45 @@ test('a superseded audio operation settling never unlocks the new file audio loc
   assert.equal(state.message, '试听结束');
   assert.equal(played.length, 2);
 });
+
+test('G3-MFO-03: audio limit is re-checked after readBytes() when cached file.size is stale or grew', async () => {
+  const stale = setup({ size: 0 });
+  const run = stale.operations.run('audio', stale.file);
+  stale.bytes.resolve(new Uint8Array(10 * 1024 * 1024 + 1));
+  await run;
+  assert.equal(stale.played.length, 0, 'oversized actual bytes must never reach playAudio');
+  assert.match(stale.state().error, /超过 10\.00 MB/);
+  assertIdle(stale.state());
+
+  const grew = setup({ size: 1024 });
+  const run2 = grew.operations.run('audio', grew.file);
+  grew.bytes.resolve(new Uint8Array(10 * 1024 * 1024 + 2));
+  await run2;
+  assert.equal(grew.played.length, 0, 'grown file bytes must be rejected before base64/playAudio');
+  assert.match(grew.state().error, /超过 10\.00 MB/);
+});
+
+test('G3-MFO-03: non-finite or negative file.size is rejected before readBytes()', async () => {
+  for (const badSize of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1]) {
+    const f = setup({ size: badSize });
+    f.bytes.resolve(new Uint8Array([1]));
+    await f.operations.run('audio', f.file);
+    assert.equal(f.reads(), 0, `bad size ${badSize} must not call readBytes`);
+    assert.equal(f.played.length, 0);
+    assert.match(f.state().error, /文件大小|试听上限|无法确认/);
+    assertIdle(f.state());
+  }
+});
+
+test('G3-MFO-04: non-audio errors from preview/share are single-line, redacted and capped', async () => {
+  const secretToken = 'ghp_' + 'Z'.repeat(24);
+  const longMsg = `boom\nhttps://alice:hunter2@relay.example/file?token=secret123 Bearer abcdefghij12345 ${secretToken} ` + 'x'.repeat(400);
+  const f = setup();
+  const run = f.operations.run('preview', { ...f.file, url: () => Promise.reject(new Error(longMsg)) });
+  await run;
+  const err = f.state().error;
+  assert.ok(!err.includes('\n'), 'error must be compressed to a single line');
+  assert.ok(!err.includes('hunter2') && !err.includes('secret123') && !err.includes(secretToken), `error leaked secret: ${err}`);
+  assert.ok(!err.includes('abcdefghij12345'), `error leaked bearer token: ${err}`);
+  assert.ok(err.length <= 300, `error exceeded 300 chars: ${err.length}`);
+});

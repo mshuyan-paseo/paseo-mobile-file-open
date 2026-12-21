@@ -27,10 +27,33 @@ export function audioMime(extension: string): string | null {
   return Object.hasOwn(AUDIO_MIME_TYPES, ext) ? AUDIO_MIME_TYPES[ext]! : null;
 }
 
+export const MAX_UI_ERROR_CHARS = 300;
+
+/**
+ * Compact and redact an unknown frontend error before rendering it inside a
+ * narrow file panel: single-line, strips URL credentials and query strings,
+ * masks common bearer/token prefixes and key=value secrets, and caps length.
+ */
+export function sanitizeUiErrorMessage(error: unknown, maxChars: number = MAX_UI_ERROR_CHARS): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  const singleLine = raw
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+:[^\s/@]*@/gi, '$1[redacted]@')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#]+)\?[^\s#]*/gi, '$1?[redacted]')
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
+    .replace(/\b(?:github_pat_|gh[pousr]_|glpat-|xox[a-z]-|xapp-|sk-|AIza)[A-Za-z0-9_-]{8,}\b/g, '[redacted]')
+    .replace(/\b(api[_-]?key|access[_-]?token|token|secret|password)\s*[:=]\s*[^\s,;'"&]+/gi, '$1=[redacted]')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  const text = singleLine || '操作失败，请稍后重试。';
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, Math.max(0, maxChars - 1))}…`;
+}
+
 /**
  * A Chinese message for an error thrown by `client.playAudio`. The SDK binds the audio output when
  * playback starts: a browser that has not seen a user interaction refuses it, and a format the
- * device cannot decode fails while decoding. Unknown errors keep their own message.
+ * device cannot decode fails while decoding. Unknown errors are compacted, redacted and capped.
  */
 export function playbackErrorMessage(error:unknown):string{
   const raw=error instanceof Error?error.message:String(error);
@@ -40,7 +63,7 @@ export function playbackErrorMessage(error:unknown):string{
   if(raw==='Audio engine destroyed')return '播放器已关闭，请重新打开文件后重试。';
   if(name==='EncodingError'||/decode/i.test(raw))return '当前设备无法解码此音频，请使用其他应用打开。';
   if(raw.startsWith('Audio must'))return '音频数据无效，无法试听。';
-  return raw;
+  return sanitizeUiErrorMessage(raw);
 }
 
 export type PreviewKind='video'|'pdf'|'image'|'document';

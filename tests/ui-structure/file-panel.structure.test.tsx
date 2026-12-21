@@ -167,9 +167,35 @@ test("(c) deletion shows FILE_DELETED_MESSAGE inline without any toast", async (
     await act(async () => { emit({ type: "deleted" }); });
     assert.ok(textsOf(renderer).some((t) => t.includes(FILE_DELETED_MESSAGE)), "the single inline Chinese notice is shown");
     assert.equal(renderer.root.findAllByType("DocumentFrame" as any).length, 0, "the stale frame is retired");
+    assert.equal(
+      renderer.root.findAll((n: any) => n.type === "View" && n.props?.style?.minHeight === 220).length,
+      0,
+      "G3-MFO-02: deleted small web PDF must not leave a 220px bordered container",
+    );
     assert.deepEqual(harness.toastCalls, [], "no toast is shown for the deletion");
     assertCleanStructure(renderer.toJSON());
     assertNoNestedPressable(renderer.toJSON());
+    await unmountStructure(renderer);
+  });
+});
+
+test("G3-MFO-02 deleting a large web PDF hides the load button and the 220px preview container", async () => {
+  await withPlatform("web", async () => {
+    resetHarness();
+    const { file, emit } = makeFile({ size: 21 * 1024 * 1024, name: "big-del.pdf", path: "/w/big-del.pdf" });
+    harness.files[file.path] = { url: "blob:big-del" };
+    const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: null } as any));
+    assert.equal(buttons(renderer, "加载 PDF 预览").length, 1);
+    await act(async () => { emit({ type: "deleted" }); });
+    assert.ok(textsOf(renderer).some((t) => t.includes(FILE_DELETED_MESSAGE)));
+    assert.equal(buttons(renderer, "加载 PDF 预览").length, 0, "load button must disappear after delete");
+    assert.equal(buttons(renderer, "关闭预览").length, 0, "close button must disappear after delete");
+    assert.equal(
+      renderer.root.findAll((n: any) => n.type === "View" && n.props?.style?.minHeight === 220).length,
+      0,
+      "no 220px bordered container may remain",
+    );
+    assertCleanStructure(renderer.toJSON());
     await unmountStructure(renderer);
   });
 });

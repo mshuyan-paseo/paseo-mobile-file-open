@@ -3,7 +3,7 @@ import { Platform, Pressable, Share, Text, View } from 'react-native';
 import type { PluginFile, PluginFilePanelProps } from '@getpaseo/plugin/client';
 import { PluginFileDeletedError, useFileUrl } from '@getpaseo/plugin/client';
 import { DocumentFrame, Loading, ScrollView } from '@getpaseo/plugin/client/ui';
-import { audioMime, canPreview, formatFileSize, previewKind, type ClientPlatform } from '../shared/file-actions';
+import { audioMime, canPreview, formatFileSize, previewKind, sanitizeUiErrorMessage, type ClientPlatform } from '../shared/file-actions';
 import { shouldAutoLoadWebPdf, WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES } from '../shared/file-actions';
 import { createPanelOperations, EMPTY_PANEL_STATE, FILE_DELETED_MESSAGE, type PanelOperationsDeps, type PanelState } from './panel-operations';
 
@@ -27,12 +27,16 @@ function fontSizeOf(theme: PluginFilePanelProps['theme'], size: 'sm'|'base'|'lg'
  * `FILE_DELETED_MESSAGE` inline instead of the SDK's English error plus a
  * duplicate notice.
  */
-function WebPdfPreview({ file, theme }: { file: PluginFile; theme: PluginFilePanelProps['theme'] }) {
+function WebPdfPreview({ file, theme, onDeleted }: { file: PluginFile; theme: PluginFilePanelProps['theme']; onDeleted(): void }) {
   const state = useFileUrl(file);
+  const deleted = state.status === 'error' && state.error instanceof PluginFileDeletedError;
+  useEffect(() => {
+    if (deleted) onDeleted();
+  }, [deleted, onDeleted]);
   if (state.status === 'loading') return <Loading />;
   if (state.status === 'error') {
-    if (state.error instanceof PluginFileDeletedError) return null;
-    return <Text accessibilityRole="alert" selectable style={{ color: theme.colors.statusDanger, fontSize: fontSizeOf(theme, 'sm', 14), padding: 12 }}>{state.error.message}</Text>;
+    if (deleted) return null;
+    return <Text accessibilityRole="alert" selectable style={{ color: theme.colors.statusDanger, fontSize: fontSizeOf(theme, 'sm', 14), padding: 12 }}>{sanitizeUiErrorMessage(state.error)}</Text>;
   }
   return <DocumentFrame url={state.url} testID="file-open-preview" />;
 }
@@ -43,7 +47,10 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
   // exact file handle: retargeting the panel to another file can never inherit
   // it, not even for one render. Disk changes and deletions clear it as well.
   const [pdfApproval,setPdfApproval]=useState<{file:PluginFile;approved:boolean}|null>(null);
+  // Deleted flag keyed to the exact file handle so retargeting never inherits it.
+  const [deletedFile,setDeletedFile]=useState<PluginFile|null>(null);
   const webPdfApproved=pdfApproval?.file===file&&pdfApproval.approved;
+  const isDeleted=deletedFile===file||state.deleted;
   const {busy,error,message,previewUrl}=state;
   // Latest state for the operations, which run outside React's render.
   const view=useRef({current:state,set:(patch:Partial<PanelState>)=>setState(previous=>({...previous,...patch}))}); view.current.current=state;
@@ -64,17 +71,21 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
   const operations=useRef<ReturnType<typeof createPanelOperations>|null>(null);
   if(!operations.current)operations.current=createPanelOperations(view.current,()=>latestDeps.current);
   const {run,reset,dropPreview,handleChanged,handleDeleted,invalidate}=operations.current;
+  const markDeleted=()=>{setPdfApproval(null);setDeletedFile(file);handleDeleted();};
   useEffect(()=>{
     reset();
     setPdfApproval(null);
+    setDeletedFile(null);
     const unwatch=file.watch((event)=>{
       // A save only retires an open/loading preview; audio and share keep running,
       // and the panel still re-reads the new size even with no preview shown.
       if(event.type==='deleted'){
         setPdfApproval(null);
+        setDeletedFile(file);
         handleDeleted();
       }else{
         setPdfApproval(null);
+        setDeletedFile(null);
         handleChanged();
       }
     });
@@ -100,14 +111,14 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
     return <View style={{flex:1,padding:layout.compact?10:18,gap:10,backgroundColor:theme.colors.surface0}}>
       <View style={{flexDirection:'row',alignItems:'center',gap:12}}>
         <Text numberOfLines={1} selectable style={{flex:1,color:theme.colors.foreground,fontSize:lgSize}}>{file.name}</Text>
-        {!autoLoad && webPdfApproved && <Pressable accessibilityRole="button" accessibilityLabel="关闭预览" onPress={()=>setPdfApproval(null)} style={{padding:12}}>
+        {!isDeleted && !autoLoad && webPdfApproved && <Pressable accessibilityRole="button" accessibilityLabel="关闭预览" onPress={()=>setPdfApproval(null)} style={{padding:12}}>
           <Text style={{color:theme.colors.foreground,fontSize:baseSize}}>关闭预览</Text>
         </Pressable>}
       </View>
       <Text style={{color:muted,fontSize:smSize}}>{formatFileSize(file.size)}</Text>
-      {autoLoad || webPdfApproved
+      {!isDeleted && (autoLoad || webPdfApproved
         ? <View style={{flex:1,minHeight:220,borderWidth:1,borderColor:theme.colors.border}}>
-            <WebPdfPreview file={file} theme={theme} />
+            <WebPdfPreview file={file} theme={theme} onDeleted={markDeleted} />
           </View>
         : <View style={{gap:10}}>
             <Text style={{color:muted,fontSize:smSize,lineHeight:20}}>此 PDF 超过 {formatFileSize(WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES)} 的网页端自动预览上限，加载预览会经中继传输整个文件。</Text>
@@ -115,9 +126,9 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
               style={{padding:16,borderRadius:10,borderWidth:1,borderColor:theme.colors.border,minHeight:52,justifyContent:'center'}}>
               <Text style={{color:theme.colors.foreground,fontSize:fontSizeOf(theme,'lg',16),textAlign:'center'}}>加载 PDF 预览</Text>
             </Pressable>
-          </View>}
-      {!!message && <Text style={{color:muted,fontSize:smSize}}>{message}</Text>}
-      {!!error && <Text accessibilityRole="alert" selectable style={{color:theme.colors.statusDanger,fontSize:smSize}}>{error}</Text>}
+          </View>)}
+      {!!(isDeleted ? FILE_DELETED_MESSAGE : message) && <Text style={{color:muted,fontSize:smSize}}>{isDeleted ? FILE_DELETED_MESSAGE : message}</Text>}
+      {!isDeleted && !!error && <Text accessibilityRole="alert" selectable style={{color:theme.colors.statusDanger,fontSize:smSize}}>{error}</Text>}
     </View>;
   }
   if(previewUrl)return <View style={{flex:1,padding:layout.compact?10:18,gap:10,backgroundColor:theme.colors.surface0}}>

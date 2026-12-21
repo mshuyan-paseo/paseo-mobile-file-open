@@ -1,6 +1,6 @@
 # 文件打开与试听
 
-在文件面板中为视频、PDF、图片与 Office 类文档提供应用内预览，为常见音频提供应用内试听，并在 iOS 上通过系统分享“使用其他应用打开”。文件经已有连接传到本机缓存，无需公开下载地址。这是纯客户端插件：Paseo 只加载 `index.client.tsx`，不会为它启动服务端进程，提供文件的主机不需要任何额外设置。需要 Paseo 0.22.0 及以上（清单要求 `>=0.22.0`；SDK 对齐 `0.22.1`）。
+在文件面板中为视频、PDF、图片与 Office 类文档提供应用内预览，为常见音频提供应用内试听，并在 iOS 上通过系统分享“使用其他应用打开”。文件经已有连接传到本机缓存，无需公开下载地址。这是纯客户端插件：Paseo 只加载 `index.client.tsx`，不会为它启动服务端进程，提供文件的主机不需要任何额外设置。需要 Paseo 0.22.0 及以上（清单要求 `>=0.22.0`；SDK 对齐 `0.22.2`）。
 
 WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听”，应用内直听上限 10 MB（超过时提示使用“其他应用打开”，避免把大文件整体经中继搬运并以 base64 驻留内存），实际播放取决于设备解码能力。音频输出在开始播放时才绑定，打开文件不会占用音频设备。网页端的浏览器要求播放由用户点击触发；若浏览器拒绝了播放，面板会提示再点一次。设备无法解码时会提示改用其他应用打开。
 
@@ -13,6 +13,15 @@ WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听
 文件面板只接管在当前平台确实能预览或试听的格式：网页端为常见音频与 PDF；原生客户端为常见音频、视频、PDF、Office 类文档及 HEIC、HEIF、TIFF、PSD 图片。清单底线 `>=0.22.0` 起宿主必供试听能力（`playAudio`），音频格式始终接管；旧版客户端的能力探测垫片已随底线升级移除。压缩包（zip、7z、rar、tar、gz）、电子书（epub、mobi）、WMA 以及 3D 模型与不透明二进制（blend、glb、gltf、stl、bin）在面板内没有任何可用操作，因此不再接管，这些文件交由 Paseo 自身的默认方式处理。
 
 原生 iOS 0.14.0 上的 MP4 预览已由用户实机确认画面、播放控件及播放正常。PDF、其他编码/格式以及网页端行为尚未逐项实机验证；不兼容时仍可外部打开。Windows 默认程序打开插件保持独立。
+
+## Unreleased
+
+- 派单 120-D（0.22.2 先红后绿根治，仅推 dev 不发版）：
+  - `G3-MFO-01`（必修）：`package.json` 的 `@getpaseo/plugin` 精确升至 `0.22.2` 并同步 `package-lock.json`；`requirements.paseo` 保持 `>=0.22.0`；同步更新 `OVERVIEW.md`、`REQUIREMENTS.md`（`REQ-05`）与 `tests/ui-e2e/{host-dom.tsx,fixture.tsx,verify-ui.mjs}` 版本注释及共享门禁母版（`check-docs.mjs`、`check-log-sanitize.mjs`）；同步 `ui-doubles.tsx` 补齐 SDK `0.22.2` 新增 `SidebarFooterIcon` 导出。
+  - `G3-MFO-02`（建议）：`client/panel-operations.ts` 与 `client/file-panel.tsx` 维护与当前 `file` 绑定的删除态标志（`handleDeleted()` 置位、`reset()`/`handleChanged()` 清除，`WebPdfPreview` 收到 `PluginFileDeletedError` 同步触发）；Web PDF 删除后小/大分支均彻底收起 220px 边框占位框与「加载 PDF 预览」「关闭预览」按钮，仅留文件名、元信息与单一中文内联提示。
+  - `G3-MFO-03`（建议）：`client/panel-operations.ts` 在 `readBytes()` 前补充 `Number.isFinite(file.size)` 与非负检查，并在 `readBytes()` 返回后立即复核 `bytes.byteLength > AUDIO_PREVIEW_LIMIT_BYTES`，杜绝 `size` 滞后/文件增大绕过 10 MB 试听上限。
+  - `G3-MFO-04`（可选）：`shared/file-actions.ts` 新增 `sanitizeUiErrorMessage`（单行压缩、脱敏 URL 凭据/查询串与常见令牌前缀/敏感键值、限长 300 字符），统一收口 `WebPdfPreview`、`playbackErrorMessage` 未知错误与 `panel-operations.ts` 非音频错误出口。
+  - `G3-MFO-05`（旧宿主兼容精简）：`index.client.tsx` 移除过时 `>=0.21.5`/`>=0.21.2` 版本锚点注释。
 
 ## v0.2.8（2026-12-20）
 

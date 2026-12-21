@@ -1,7 +1,7 @@
 /**
  * Real-browser fixture for paseo-mobile-file-open (dispatch 82-B2, G7).
  *
- * Renders the production FilePanel inside the faithful 0.22.1 PluginFilePanelHost
+ * Renders the production FilePanel inside the faithful 0.22.2 PluginFilePanelHost
  * bounded shell ({flex:1,minHeight:0}, testID plugin-file-panel-safe-area) at
  * desktop width AND a 420px narrow split. File handles implement the SDK
  * PluginFile contract (url/readBytes/watch); url() mints real blob: URLs so the
