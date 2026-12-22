@@ -18,6 +18,8 @@ WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听
 
 ## Unreleased
 
+- 派单 139 返工 R1（仅推 dev 不发版、不改版本号、不打 tag）：
+  - `MFO-R47-01 R1`（先红后绿）：修复无引号含空格绝对路径漏遮——主控实测 `C:\Users\bob smith\My Docs\a.txt`、`/home/bob/x y.txt` 等含空格路径在旧扫描器下残留尾段。错误漏斗的无引号路径脱敏改为跨空格延伸：绝对路径起点后，后续段仍像路径（含分隔符/文件名/中文目录名）即一并遮掉，遇普通词/明确分隔符/URL 协议头/行尾停止，宁多遮不漏；Windows 正反斜杠、UNC、file://、POSIX 全覆盖，正常 URL、`and/or`、`audio/mpeg`、插件中文提示不误伤，幂等与先脱敏后截断不变。红 2 用例 → 单测 57/57、真实浏览器 18/18（新增主控原文形状桌面像素断言）。
 - 派单 139（R46 终审立项根治，仅推 dev 不发版、不改版本号、不打 tag）：
   - `MFO-R47-01`（必修，先红后绿）：读取失败时面板不再直出英文原文与私有绝对路径。真实 0.22.2 宿主源码核实 daemon 原样透传 Node fs 错误（`getErrorMessage` 返回 `error.message`、`openFileForRead` 为裸 `fs.open`），137-D「EACCES/EBUSY 均归一为 File unavailable.」的声称为失真，已在源码注释与 REQUIREMENTS 纠正。唯一错误漏斗 `sanitizeUiErrorMessage` 根治：① 按 Node fs 错误码分类映射中文（EACCES/EPERM/EBUSY/ENOENT/EMFILE/ENFILE/EIO/EISDIR/ENOTDIR，其余 E*/UNKNOWN 通用中文）；② 宿主固定文案映射补全至 10 串（新增 `File changed during transfer`、`Requested path is not a file`、`File is too large to display`（防御性，当前链路不传 maxBytes）、`Access outside of workspace is not allowed`、`Access to Paseo daemon state is not allowed`、`Transport not connected`，均附宿主源码位置）；③ 传输不完整/请求超时模板串锚定映射；④ 未知错误先去绝对路径（Windows/UNC/file:///POSIX，引号内含空格/中文路径整体脱敏，先脱敏后截断）再加“操作失败：”中文前缀，插件自身中文提示、含 `/` 普通文字、`audio/mpeg`、正常 URL 不误伤；漏斗二次调用幂等，删除路径单一中文提示语义不变，`/decode/i` 宽匹配不再抢先命中文件名含 decode 的 fs 错误。红基线：单测 11 红 + 结构 1 红 + 真实浏览器 1 红 → 修后单测 55/55、结构 9/9、真实浏览器 17/17（新增桌面 EACCES 与 390 宽 EBUSY 两条像素断言，零路径泄漏）。
 - 派单 137-D（R46 集中根治，仅推 dev 不发版、不改版本号、不打 tag）：

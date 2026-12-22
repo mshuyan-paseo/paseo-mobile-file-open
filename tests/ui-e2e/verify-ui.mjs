@@ -253,6 +253,22 @@ try {
     }
   });
 
+  await test('MFO-R47-01 R1 桌面宽屏：无引号含空格私有路径试听出口整体脱敏（主控实测原文形状）', async () => {
+    await page.evaluate(() => {
+      window.fixture.switchFile('/w/song.mp3');
+      window.fixture.failNextRead('/w/song.mp3', 'failed reading C:\\Users\\bob smith\\My Docs\\a.txt now');
+    });
+    await page.waitForSelector('[role="button"][aria-label="在 Paseo 内试听"]');
+    await pressButton('在 Paseo 内试听');
+    await page.waitForFunction(() => (document.getElementById('root').textContent ?? '').includes('操作失败：'));
+    const rect = await readFailurePixels('操作失败：');
+    assert.ok(rect && rect.height > 0 && rect.width > 0, `error pixels: ${JSON.stringify(rect)}`);
+    const bodyText = await page.evaluate(() => document.getElementById('root').textContent ?? '');
+    for (const forbidden of ['bob smith', 'My Docs', 'a.txt', 'C:\\', 'smith\\']) {
+      assert.ok(!bodyText.includes(forbidden), `the panel must not leak ${forbidden}`);
+    }
+  });
+
   await test('MFO-R47-01 390 宽移动端：web PDF 自动预览出口真实 EBUSY fs 错误中文可见且零路径泄漏', async () => {
     await page.evaluate(() => {
       window.fixture.setPaneWidth(390);

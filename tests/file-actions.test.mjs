@@ -455,3 +455,64 @@ test('MFO-R47-01: playbackErrorMessage never lets /decode/i preempt an fs error 
   assert.equal(playbackErrorMessage(decode), '当前设备无法解码此音频，请使用其他应用打开。');
   assert.equal(playbackErrorMessage(new Error('The operation was unable to decode audio data')), '当前设备无法解码此音频，请使用其他应用打开。');
 });
+
+// ---------------------------------------------------------------------------
+// MFO-R47-01 R1 (dispatch 139 rework): UNQUOTED absolute paths whose segments
+// contain spaces must be redacted whole — the former scanner stopped at the
+// first space and leaked `smith\My Docs\a.txt` / `y.txt`. Better over-redact
+// than leak: after an absolute-path start, continuation segments that still
+// look path-like (separator / filename / CJK directory name) are consumed too.
+// ---------------------------------------------------------------------------
+
+test('MFO-R47-01 R1: unquoted absolute paths with spaces are fully redacted (Windows/UNC/file:///POSIX, CJK, multi-path)', () => {
+  const cases = [
+    // The two exact strings the master measured leaking on db15a7d.
+    ['failed reading C:\\Users\\bob smith\\My Docs\\a.txt now', ['bob smith', 'My Docs', 'a.txt', 'C:\\', 'smith\\']],
+    ['bad /home/bob/x y.txt', ['y.txt', '/home/', 'bob']],
+    // Chinese directory names with spaces, unquoted.
+    ['读取失败 D:\\工作 文档\\项目 报告\\最终 版.pdf 请重试', ['工作 文档', '项目 报告', '最终 版', 'D:\\', '.pdf']],
+    // Two paths in one sentence: both fully redacted.
+    ['open C:\\a b\\c.txt and /home/x y/z.md failed', ['a b', 'c.txt', 'y/z.md', 'C:\\', '/home/']],
+    // UNC with spaces, unquoted.
+    ['cannot access \\\\fileserver\\share name\\dir file.txt now', ['fileserver', 'share name', 'dir file', 'file.txt']],
+    // file:// with spaces.
+    ['failed file:///E:/my docs/a b.txt', ['my docs', 'a b.txt', 'file://']],
+    // Forward-slash Windows drive with spaces.
+    ['open E:/Users/bob smith/x.txt failed', ['bob smith', 'x.txt', 'E:/']],
+  ];
+  for (const [raw, forbidden] of cases) {
+    const out = sanitizeUiErrorMessage(new Error(raw));
+    for (const f of forbidden) assert.ok(!out.includes(f), `R1 must redact ${f}: ${out}`);
+    // Unknown Latin-start text gains the Chinese prefix; already-Chinese text passes through.
+    if (/^[\u4e00-\u9fff]/.test(raw)) assert.ok(out.includes('[路径已隐藏]'), `Chinese-start text keeps its wording: ${out}`);
+    else assert.ok(out.startsWith('操作失败：'), `unknown text keeps the Chinese prefix: ${out}`);
+    assert.ok(out.length <= 300, `capped: ${out.length}`);
+    assert.equal(sanitizeUiErrorMessage(out), out, `idempotent: ${raw}`);
+  }
+});
+
+test('MFO-R47-01 R1: over-redaction never eats normal URLs, slash prose, MIME types or plugin Chinese', () => {
+  // No absolute path present: nothing is treated as a path.
+  assert.equal(sanitizeUiErrorMessage('输入/输出 and/or audio/mpeg'), '输入/输出 and/or audio/mpeg');
+  assert.equal(sanitizeUiErrorMessage('audio/mpeg'), '操作失败：audio/mpeg');
+  const url = sanitizeUiErrorMessage('Fetch failed for https://example.com/a/b?sig=abc');
+  assert.ok(url.includes('https://example.com/a/b?[redacted]'), `normal URL survives: ${url}`);
+  // A normal URL right after a path is preserved (extension stops at a URL scheme).
+  const mixed = sanitizeUiErrorMessage('open C:\\a b\\c.txt https://example.com/docs');
+  assert.ok(mixed.includes('https://example.com/docs'), `URL after path survives: ${mixed}`);
+  assert.ok(!mixed.includes('c.txt'), `path still redacted: ${mixed}`);
+  assert.equal(sanitizeUiErrorMessage(mixed), mixed, 'idempotent');
+  // Plugin Chinese notices pass through untouched.
+  const keep = [
+    '音频 12.00 MB，超过 10.00 MB 的应用内试听上限，请使用“其他应用打开”试听。',
+    '文件已被删除或移动。',
+    '没有取得此设备上的预览文件，请重新打开后重试。',
+  ];
+  for (const raw of keep) assert.equal(sanitizeUiErrorMessage(raw), raw, `must not touch: ${raw}`);
+  // A path crossing the cap boundary with spaces still leaks nothing.
+  const long = 'z'.repeat(280) + ' open C:\\私有 目录\\' + 'q'.repeat(200) + ' 文件.mp3';
+  const out = sanitizeUiErrorMessage(long);
+  assert.ok(out.length <= 300);
+  for (const f of ['私有 目录', 'C:\\', '.mp3', 'qqqq']) assert.ok(!out.includes(f), `no fragment across cap: ${f}`);
+  assert.equal(sanitizeUiErrorMessage(out), out);
+});

@@ -120,11 +120,48 @@ const FS_CODE_RE = /(?:^|[^A-Za-z])(E[A-Z]{2,}|UNKNOWN):/;
 /** Absolute-path redaction (MFO-R47-01): Windows drive (both slashes), UNC, file://, POSIX. */
 const PATH_PLACEHOLDER = '[路径已隐藏]';
 const ABS_PATH_SOURCE = String.raw`file:\/\/[^\s'"<>|]+|\\\\[^\s'"<>|]+|(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s'"<>|]*|(?<![\/:\w])\/[A-Za-z0-9._~\-\u4e00-\u9fff]+(?:\/[^\s'"<>|]*)+`;
-const ABS_PATH_RE = new RegExp(ABS_PATH_SOURCE, 'g');
+const PATH_START_RE = new RegExp(ABS_PATH_SOURCE, 'g');
 const ABS_PATH_TEST_RE = new RegExp(ABS_PATH_SOURCE);
 // Node fs errors quote the path, which may contain spaces or CJK: strip the whole quoted span.
 const QUOTED_ABS_PATH_RE = /(['"])(file:\/\/[^'"]*|\\\\[^'"]*|[A-Za-z]:[\\/][^'"]*|\/[^'"]*)\1/g;
 const QUOTED_ABS_PATH_TEST_RE = /(['"])(file:\/\/[^'"]*|\\\\[^'"]*|[A-Za-z]:[\\/][^'"]*|\/[^'"]*)\1/;
+
+// R1 (dispatch 139 rework): unquoted path segments may contain spaces, so the
+// scanner must not stop at the first whitespace. After an absolute-path start,
+// continuation segments that still look path-like — a path separator, a dotted
+// filename, or a CJK directory name — are consumed together with the joining
+// spaces. The extension stops at a plain word (prose such as "now"/"failed"),
+// a clear delimiter, a URL scheme (normal URLs are never eaten), or end of line.
+// Better over-redact than leak a private path fragment; redaction still runs
+// before the length cap, and the placeholder can never re-match (idempotent).
+const PATH_SEGMENT_RE = /^[^\s,;:!?()[\]{}"'<>|，。；：！？（）【】《》]+/;
+const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
+function looksLikePathContinuation(segment: string): boolean {
+  if (URL_SCHEME_RE.test(segment)) return false;
+  return /[\\/]/.test(segment) || /\.[A-Za-z0-9]{1,10}/.test(segment) || /[\u4e00-\u9fff]/.test(segment);
+}
+function redactUnquotedAbsolutePaths(text: string): string {
+  let result = '';
+  let last = 0;
+  PATH_START_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = PATH_START_RE.exec(text)) !== null) {
+    const start = match.index;
+    let end = start + match[0].length;
+    for (;;) {
+      const rest = text.slice(end);
+      const spaces = /^ +/.exec(rest);
+      if (!spaces) break;
+      const segmentMatch = PATH_SEGMENT_RE.exec(rest.slice(spaces[0].length));
+      if (!segmentMatch || !looksLikePathContinuation(segmentMatch[0])) break;
+      end += spaces[0].length + segmentMatch[0].length;
+    }
+    result += text.slice(last, start) + PATH_PLACEHOLDER;
+    last = end;
+    PATH_START_RE.lastIndex = end;
+  }
+  return result + text.slice(last);
+}
 
 function hasAbsolutePath(text: string): boolean {
   return ABS_PATH_TEST_RE.test(text) || QUOTED_ABS_PATH_TEST_RE.test(text);
@@ -141,8 +178,9 @@ function fsErrorMessage(raw: string): string | null {
  * Compact and redact an unknown frontend error before rendering it inside a
  * narrow file panel. Order (MFO-R47-01): fixed host prose → template patterns →
  * Node fs code classification → unknown-text cleanup. Cleanup is single-line,
- * strips ABSOLUTE paths (quoted spans first, so spaces/CJK inside a path survive
- * as one redaction), then URL credentials/query strings, bearer/token prefixes
+ * strips ABSOLUTE paths (quoted spans first; unquoted spans extend across spaces
+ * while continuation segments look path-like — R1), then URL credentials/query
+ * strings, bearer/token prefixes
  * and key=value secrets, then caps length — redaction always precedes truncation
  * so a path crossing the 300-char boundary can never leak a fragment. Unknown
  * non-Chinese text gains the `操作失败：` prefix; already-localized text (the
@@ -167,8 +205,8 @@ export function sanitizeUiErrorMessage(error: unknown, maxChars: number = MAX_UI
     const singleLine = raw.replace(/[\r\n\t]+/g, ' ');
     const localized = /^[\u4e00-\u9fff]/.test(singleLine.trimStart());
     let cleaned = singleLine
-      .replace(QUOTED_ABS_PATH_RE, PATH_PLACEHOLDER)
-      .replace(ABS_PATH_RE, PATH_PLACEHOLDER)
+      .replace(QUOTED_ABS_PATH_RE, PATH_PLACEHOLDER);
+    cleaned = redactUnquotedAbsolutePaths(cleaned)
       .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+:[^\s/@]*@/gi, '$1[redacted]@')
       .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#]+)\?[^\s#]*/gi, '$1?[redacted]')
       .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
