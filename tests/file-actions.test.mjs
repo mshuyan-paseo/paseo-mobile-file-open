@@ -208,3 +208,43 @@ test('G3-MFO-04: sanitizeUiErrorMessage collapses lines, redacts URL creds/query
   }
   assert.ok(cleaned.length <= 300, `must cap at 300 chars, got ${cleaned.length}`);
 });
+
+// ---------------------------------------------------------------------------
+// MFO-R46-01 (dispatch 137-D, audit-136-z2 §4.5): known host read-failure prose
+// must never reach the Chinese UI verbatim. Verified first-hand in the real
+// 0.22.2 host web bundle: readFile / readFileConditional throw
+// `new Error("File unavailable.")` for any status other than "modified"; the web
+// audio engine throws "AudioContext unavailable"; createPluginAudioOutput throws
+// "Audio output is unavailable"; expo Share rejects with
+// "Share is not supported in this browser". The delete path is already covered by
+// handleDeleted()'s single Chinese notice and is NOT part of this mapping.
+// ---------------------------------------------------------------------------
+
+const HOST_READ_FAILURE_MESSAGES = [
+  ['File unavailable.', '暂时无法读取此文件，可能被占用或权限不足，请稍后重试或使用其他应用打开。'],
+  ['AudioContext unavailable', '当前浏览器无法初始化音频播放，请使用其他应用打开试听。'],
+  ['Audio output is unavailable', '当前客户端未提供音频输出，请使用其他应用打开试听。'],
+  ['Share is not supported in this browser', '当前浏览器不支持系统分享，请使用其他应用打开。'],
+];
+
+test('MFO-R46-01: known host read-failure strings map to Chinese in the UI error funnel', async () => {
+  const mod = await import('../shared/file-actions.ts');
+  for (const [raw, expected] of HOST_READ_FAILURE_MESSAGES) {
+    assert.equal(mod.sanitizeUiErrorMessage(new Error(raw)), expected, `sanitize funnel: ${raw}`);
+    assert.equal(mod.sanitizeUiErrorMessage(raw), expected, `plain string form: ${raw}`);
+    // file-panel.tsx renders state.error through the funnel a second time: the
+    // Chinese result must pass through unchanged (idempotent, not re-truncated).
+    assert.equal(mod.sanitizeUiErrorMessage(expected), expected, `idempotent: ${raw}`);
+  }
+});
+
+test('MFO-R46-01: the audio path maps the same host strings via playbackErrorMessage', async () => {
+  const mod = await import('../shared/file-actions.ts');
+  for (const [raw, expected] of HOST_READ_FAILURE_MESSAGES) {
+    assert.equal(mod.playbackErrorMessage(new Error(raw)), expected, `playback funnel: ${raw}`);
+  }
+  // The existing playback mappings are untouched.
+  assert.equal(mod.playbackErrorMessage(new Error('Playback stopped')), '播放已停止。');
+  assert.equal(mod.playbackErrorMessage(new Error('Audio playback requires a user interaction')), '浏览器要求播放由用户操作触发，请再点一次“在 Paseo 内试听”。');
+  assert.equal(mod.playbackErrorMessage(new Error('Network request failed')), 'Network request failed', 'unknown errors still pass through');
+});

@@ -195,6 +195,44 @@ try {
     assert.ok(rect && rect.height > 0, `error pixels: ${JSON.stringify(rect)}`);
   });
 
+  // MFO-R46-01 (dispatch 137-D): the host's non-delete read failure prose must be
+  // mapped to Chinese on every panel exit, and be really visible in the bounded shell.
+  const readFailurePixels = async (needle) => page.evaluate((text) => {
+    const el = [...document.querySelectorAll('[role="alert"]')].find((n) => n.textContent.includes(text));
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { height: r.height, width: r.width };
+  }, needle);
+
+  await test('MFO-R46-01 试听读取失败中文映射真实渲染可见（File unavailable. → 中文，像素>0，无英文原文）', async () => {
+    await page.evaluate(() => { window.fixture.switchFile('/w/song.mp3'); window.fixture.failNextRead('/w/song.mp3', 'File unavailable.'); });
+    await page.waitForSelector('[role="button"][aria-label="在 Paseo 内试听"]');
+    await pressButton('在 Paseo 内试听');
+    await page.waitForFunction(() => (document.getElementById('root').textContent ?? '').includes('暂时无法读取此文件'));
+    const rect = await readFailurePixels('暂时无法读取此文件');
+    assert.ok(rect && rect.height > 0 && rect.width > 0, `error pixels: ${JSON.stringify(rect)}`);
+    const bodyText = await page.evaluate(() => document.getElementById('root').textContent ?? '');
+    assert.ok(!bodyText.includes('File unavailable'), 'the host English prose must not reach the Chinese UI');
+  });
+
+  await test('MFO-R46-01 web PDF 自动预览读取失败同样中文可见（useFileUrl 错误出口）', async () => {
+    // The deletion case above left small.pdf deleted; this case is a file that EXISTS but cannot
+    // be read, so restore it first (exactly like the large-PDF case restores big.pdf).
+    await page.evaluate(() => {
+      window.fixture.files.get('/w/small.pdf').deleted = false;
+      window.fixture.failNextRead('/w/small.pdf', 'File unavailable.');
+      window.fixture.switchFile('/w/small.pdf');
+    });
+    await page.waitForFunction(() => (document.getElementById('root').textContent ?? '').includes('暂时无法读取此文件'));
+    const rect = await readFailurePixels('暂时无法读取此文件');
+    assert.ok(rect && rect.height > 0 && rect.width > 0, `error pixels: ${JSON.stringify(rect)}`);
+    const bodyText = await page.evaluate(() => document.getElementById('root').textContent ?? '');
+    assert.ok(!bodyText.includes('File unavailable'), 'the host English prose must not reach the Chinese UI');
+    // Restore the file the following iOS share case relies on.
+    await page.evaluate(() => window.fixture.switchFile('/w/song.mp3'));
+    await page.waitForSelector('[role="button"][aria-label="在 Paseo 内试听"]');
+  });
+
   await test('iOS 模拟：试听中真实点击分享不被锁，系统分享收到本机 file:// 与文件名', async () => {
     await page.evaluate(() => { window.fixture.setPlatform('ios'); window.fixture.playbackDelayMs = 800; window.fixture.resetPlayCalls(); window.fixture.resetShareCalls(); });
     await page.waitForSelector('[role="button"][aria-label="使用其他应用打开"]');

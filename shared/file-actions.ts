@@ -30,13 +30,44 @@ export function audioMime(extension: string): string | null {
 export const MAX_UI_ERROR_CHARS = 300;
 
 /**
+ * Fixed English prose the 0.22.2 host throws on a NON-delete read / play / share
+ * failure, mapped to friendly Chinese (MFO-R46-01, dispatch 137-D). Verified
+ * first-hand in the real host web bundle (`app-dist/_expo/static/js/web`):
+ * - `readFile` / `readFileConditional`: any status other than "modified" (daemon
+ *   EACCES / EBUSY / RPC error all normalize here) → `File unavailable.`
+ * - web audio engine without an AudioContext constructor → `AudioContext unavailable`
+ * - `createPluginAudioOutput().play` with no attached output → `Audio output is unavailable`
+ * - expo Share without `navigator.share` → `Share is not supported in this browser`
+ *
+ * The delete path is deliberately absent: `PluginFileDeletedError` is handled by
+ * `panel-operations.handleDeleted()` with its single Chinese notice. Host strings
+ * this plugin can never reach are absent too (daemon `uploadFile` "File bytes are
+ * required.", the expo attachment-picker prose, the pane "The file tab was closed.").
+ *
+ * This is the single authoritative map for every UI error exit: `playbackErrorMessage`
+ * falls back to `sanitizeUiErrorMessage`, and `file-panel.tsx` renders `state.error`
+ * through the same funnel, so the mapping is idempotent (Chinese passes through).
+ */
+const HOST_ERROR_MESSAGES: Readonly<Record<string, string>> = {
+  'File unavailable.': '暂时无法读取此文件，可能被占用或权限不足，请稍后重试或使用其他应用打开。',
+  'AudioContext unavailable': '当前浏览器无法初始化音频播放，请使用其他应用打开试听。',
+  'Audio output is unavailable': '当前客户端未提供音频输出，请使用其他应用打开试听。',
+  'Share is not supported in this browser': '当前浏览器不支持系统分享，请使用其他应用打开。',
+};
+
+/**
  * Compact and redact an unknown frontend error before rendering it inside a
  * narrow file panel: single-line, strips URL credentials and query strings,
  * masks common bearer/token prefixes and key=value secrets, and caps length.
+ * Known host prose (HOST_ERROR_MESSAGES) is translated to Chinese first, so the
+ * English original never reaches the Chinese UI; the mapped text still honours
+ * the same length cap.
  */
 export function sanitizeUiErrorMessage(error: unknown, maxChars: number = MAX_UI_ERROR_CHARS): string {
   const raw = error instanceof Error ? error.message : String(error ?? '');
-  const singleLine = raw
+  // Object.hasOwn guards against inherited keys ("constructor", "__proto__", …).
+  const known = Object.hasOwn(HOST_ERROR_MESSAGES, raw) ? HOST_ERROR_MESSAGES[raw]! : null;
+  const singleLine = known ?? raw
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+:[^\s/@]*@/gi, '$1[redacted]@')
     .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#]+)\?[^\s#]*/gi, '$1?[redacted]')

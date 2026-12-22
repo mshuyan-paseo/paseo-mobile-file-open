@@ -473,3 +473,60 @@ test('G3-MFO-04: non-audio errors from preview/share are single-line, redacted a
   assert.ok(!err.includes('abcdefghij12345'), `error leaked bearer token: ${err}`);
   assert.ok(err.length <= 300, `error exceeded 300 chars: ${err.length}`);
 });
+
+// ---------------------------------------------------------------------------
+// MFO-R46-01 (dispatch 137-D): every non-delete read-failure exit of the panel
+// (preview url(), share url(), audio readBytes(), playAudio(), the share sheet)
+// must surface the friendly Chinese mapping, never the host's English prose.
+// ---------------------------------------------------------------------------
+
+const READ_UNAVAILABLE = '暂时无法读取此文件，可能被占用或权限不足，请稍后重试或使用其他应用打开。';
+
+test('MFO-R46-01: preview and share read failures surface Chinese, not "File unavailable."', async () => {
+  const preview = setup();
+  await preview.operations.run('preview', { ...preview.file, url: () => Promise.reject(new Error('File unavailable.')) });
+  assert.equal(preview.state().error, READ_UNAVAILABLE);
+  assert.ok(!preview.state().error.includes('File unavailable'));
+  assertIdle(preview.state());
+
+  const share = setup();
+  await share.operations.run('share', { ...share.file, url: () => Promise.reject(new Error('File unavailable.')) });
+  assert.equal(share.state().error, READ_UNAVAILABLE);
+  assertIdle(share.state());
+});
+
+test('MFO-R46-01: audio readBytes and playAudio failures surface Chinese', async () => {
+  const read = setup();
+  await read.operations.run('audio', { ...read.file, readBytes: () => Promise.reject(new Error('File unavailable.')) });
+  assert.equal(read.state().error, READ_UNAVAILABLE);
+  assert.equal(read.played.length, 0, 'nothing is played when the bytes cannot be read');
+  assertIdle(read.state());
+
+  for (const [hostProse, expected] of [
+    ['AudioContext unavailable', '当前浏览器无法初始化音频播放，请使用其他应用打开试听。'],
+    ['Audio output is unavailable', '当前客户端未提供音频输出，请使用其他应用打开试听。'],
+  ]) {
+    const play = setup({ playAudio: async () => { throw new Error(hostProse); } });
+    play.bytes.resolve(new Uint8Array([1, 2, 3]));
+    await play.operations.run('audio', play.file);
+    assert.equal(play.state().error, expected, hostProse);
+    assertIdle(play.state());
+  }
+});
+
+test('MFO-R46-01: an unsupported browser share sheet surfaces Chinese', async () => {
+  const f = setup({ share: async () => { throw new Error('Share is not supported in this browser'); } });
+  f.url.resolve('file:///cache/a.mp3');
+  await f.operations.run('share', f.file);
+  assert.equal(f.state().error, '当前浏览器不支持系统分享，请使用其他应用打开。');
+  assertIdle(f.state());
+});
+
+test('MFO-R46-01 anchor: a deletion still wins with the single Chinese notice', async () => {
+  const f = setup();
+  const deleted = Object.assign(new Error('The file was deleted.'), { name: 'PluginFileDeletedError' });
+  await f.operations.run('preview', { ...f.file, url: () => Promise.reject(deleted) });
+  assert.equal(f.state().message, FILE_DELETED_MESSAGE);
+  assert.equal(f.state().error, '', 'the delete path never renders an error string');
+  assert.equal(f.state().deleted, true);
+});

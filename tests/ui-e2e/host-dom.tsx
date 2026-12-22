@@ -54,6 +54,8 @@ export type FileRecord = {
   urlCalls: number;
   watchers: Set<(event: { type: "changed" | "deleted" }) => void>;
   blobUrl: string | null;
+  /** One-shot host read failure (MFO-R46-01): the real host throws a fixed English string. */
+  nextReadError: Error | null;
 };
 
 export const fixture = {

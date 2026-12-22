@@ -16,7 +16,7 @@
 import { useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { FilePanel } from "../../client/file-panel.tsx";
-import { PluginFilePanelHost, fixture, type FileRecord } from "./host-dom.tsx";
+import { PluginFileDeletedError, PluginFilePanelHost, fixture, type FileRecord } from "./host-dom.tsx";
 
 // Minimal but real PDF payload for the cached blob (layout/gate fixture).
 const PDF_BYTES = new TextEncoder().encode(
@@ -33,6 +33,7 @@ function makeFile(init: { path: string; name: string; extension: string; size: n
     urlCalls: 0,
     watchers: new Set(),
     blobUrl: null,
+    nextReadError: null,
   };
   fixture.files.set(record.path, record);
   const file = {
@@ -44,12 +45,16 @@ function makeFile(init: { path: string; name: string; extension: string; size: n
     mimeType: record.mimeType,
     readText: async () => new TextDecoder().decode(record.bytes),
     readBytes: async () => {
-      if (record.deleted) throw Object.assign(new Error("The file was deleted on disk."), { name: "PluginFileDeletedError" });
+      // Faithful to the SDK: a real PluginFileDeletedError INSTANCE, not a plain Error with the
+      // name assigned — production WebPdfPreview discriminates with `instanceof`.
+      if (record.deleted) throw new PluginFileDeletedError("The file was deleted on disk.");
+      if (record.nextReadError) { const error = record.nextReadError; record.nextReadError = null; throw error; }
       return record.bytes;
     },
     url: async () => {
       record.urlCalls += 1;
-      if (record.deleted) throw Object.assign(new Error("The file was deleted on disk."), { name: "PluginFileDeletedError" });
+      if (record.deleted) throw new PluginFileDeletedError("The file was deleted on disk.");
+      if (record.nextReadError) { const error = record.nextReadError; record.nextReadError = null; throw error; }
       // Web Paseo serves blob: cache URLs (DocumentFrame renders them); native
       // clients serve file:// cache URLs (the iOS share sheet requires them).
       if (fixture.platform !== "web") return `file:///cache/${record.name}`;
@@ -105,6 +110,16 @@ fixture.deleteFile = (path: string) => {
 };
 fixture.failNextPlayback = (message: string, name = "Error") => {
   fixture.nextPlaybackError = Object.assign(new Error(message), { name });
+};
+/**
+ * MFO-R46-01 (dispatch 137-D): inject the real host's non-delete read failure. The
+ * 0.22.2 web bundle throws `new Error("File unavailable.")` whenever readFile /
+ * readFileConditional answers a status other than "modified" (daemon EACCES /
+ * EBUSY / RPC error all normalize to that fixed string), so the double reproduces
+ * the exact prose the panel would receive on a real unreadable file.
+ */
+fixture.failNextRead = (path: string, message = "File unavailable.") => {
+  fixture.files.get(path)!.nextReadError = new Error(message);
 };
 fixture.resetPlayCalls = () => { fixture.playCalls.length = 0; };
 fixture.resetShareCalls = () => { fixture.shareCalls.length = 0; };
