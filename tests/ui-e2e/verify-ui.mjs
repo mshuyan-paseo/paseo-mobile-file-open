@@ -269,6 +269,29 @@ try {
     }
   });
 
+  // D144-N (dispatch 144): the shared private-text funnel at the real panel exit.
+  // Mixed diagnostic carrying Program Files (x86), an apostrophe path and a
+  // prefix-glued PGPASSWORD value: the rendered error keeps the reason and the
+  // redaction placeholders, and leaks no sentinel fragment or credential.
+  await test('D144-N 桌面宽屏：试听失败含空格/撇号路径与前缀凭据——界面中文可见、原因保留、零泄漏', async () => {
+    await page.evaluate(() => {
+      window.fixture.switchFile('/w/song.mp3');
+      window.fixture.failNextRead('/w/song.mp3', "failed to launch C:\\Program Files (x86)\\Secret App\\bin\\run.exe now; custom failure at 'C:\\Users\\O'Brien\\My Docs\\annual report.txt'; PGPASSWORD=syntheticPGPASS123 rejected");
+    });
+    await page.waitForSelector('[role="button"][aria-label="在 Paseo 内试听"]');
+    await pressButton('在 Paseo 内试听');
+    await page.waitForFunction(() => (document.getElementById('root').textContent ?? '').includes('操作失败：failed to launch'));
+    const rect = await readFailurePixels('操作失败：failed to launch');
+    assert.ok(rect && rect.height > 0 && rect.width > 0, `error pixels: ${JSON.stringify(rect)}`);
+    const bodyText = await page.evaluate(() => document.getElementById('root').textContent ?? '');
+    for (const marker of ['操作失败：failed to launch', 'custom failure at', 'rejected', 'PGPASSWORD=[redacted]', '[路径已隐藏]']) {
+      assert.ok(bodyText.includes(marker), `panel error keeps ${marker}: ${bodyText}`);
+    }
+    for (const forbidden of ['Program Files', 'x86', 'Secret App', 'run.exe', "O'Brien", 'My Docs', 'annual report.txt', 'syntheticPGPASS123', 'C:\\']) {
+      assert.ok(!bodyText.includes(forbidden), `the panel must not leak ${forbidden}: ${bodyText}`);
+    }
+  });
+
   await test('MFO-R47-01 390 宽移动端：web PDF 自动预览出口真实 EBUSY fs 错误中文可见且零路径泄漏', async () => {
     await page.evaluate(() => {
       window.fixture.setPaneWidth(390);

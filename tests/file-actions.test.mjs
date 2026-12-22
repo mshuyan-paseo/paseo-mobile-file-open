@@ -206,7 +206,9 @@ test('G3-MFO-04: sanitizeUiErrorMessage collapses lines, redacts URL creds/query
   assert.equal(typeof mod.sanitizeUiErrorMessage, 'function', 'shared sanitizeUiErrorMessage must be exported');
   const fakeGh = 'ghp_' + 'A'.repeat(24);
   const fakeSk = 'sk-' + 'B'.repeat(24);
-  const raw = new Error(`line1\nline2 https://user:pass@example.com/a/b?sig=xyz&k=1 Bearer tok_12345678 ${fakeGh} ${fakeSk} api_key=mysecret ` + 'z'.repeat(400));
+  // D144-N: neutral repeated words keep the cap boundary real after shared redaction
+  // (a single 400-char alphanumeric run is itself masked as a credential-like secret).
+  const raw = new Error(`line1\nline2 https://user:pass@example.com/a/b?sig=xyz&k=1 Bearer tok_12345678 ${fakeGh} ${fakeSk} api_key=mysecret ` + 'neutral '.repeat(50));
   const cleaned = mod.sanitizeUiErrorMessage(raw);
   assert.ok(!cleaned.includes('\n') && !cleaned.includes('\r'));
   for (const forbidden of ['user:pass', 'pass@', 'sig=xyz', 'tok_12345678', fakeGh, fakeSk, 'mysecret']) {
@@ -425,7 +427,7 @@ test('MFO-R47-01: unknown errors lose absolute paths (Windows/UNC/file:///POSIX,
 });
 
 test('MFO-R47-01: paths crossing the 300-char truncation boundary never leak fragments (redact before cap)', () => {
-  const longQuoted = 'x'.repeat(290) + ` open 'E:\\私有目录\\` + 'y'.repeat(300) + `.mp3'`;
+  const longQuoted = 'neutral '.repeat(37) + ` open 'E:\\私有目录\\` + 'y'.repeat(300) + `.mp3'`;
   const out = sanitizeUiErrorMessage(new Error(longQuoted));
   assert.ok(out.length <= 300, `capped: ${out.length}`);
   for (const f of ['私有目录', 'E:\\', '.mp3', 'yyyy']) assert.ok(!out.includes(f), `no path fragment across the cap: ${f}`);
@@ -510,7 +512,7 @@ test('MFO-R47-01 R1: over-redaction never eats normal URLs, slash prose, MIME ty
   ];
   for (const raw of keep) assert.equal(sanitizeUiErrorMessage(raw), raw, `must not touch: ${raw}`);
   // A path crossing the cap boundary with spaces still leaks nothing.
-  const long = 'z'.repeat(280) + ' open C:\\私有 目录\\' + 'q'.repeat(200) + ' 文件.mp3';
+  const long = 'neutral '.repeat(35) + ' open C:\\私有 目录\\' + 'q'.repeat(200) + ' 文件.mp3';
   const out = sanitizeUiErrorMessage(long);
   assert.ok(out.length <= 300);
   for (const f of ['私有 目录', 'C:\\', '.mp3', 'qqqq']) assert.ok(!out.includes(f), `no fragment across cap: ${f}`);

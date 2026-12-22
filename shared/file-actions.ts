@@ -1,3 +1,5 @@
+import { redactPaths, redactPrivateText } from "./private-text-redaction.ts";
+
 /** Audio formats with a “listen” button on every client that provides `playAudio`. */
 const AUDIO_MIME_TYPES: Readonly<Record<string, string>> = {
   wav: 'audio/wav', mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac',
@@ -117,57 +119,29 @@ const FS_ERROR_MESSAGES: Readonly<Record<string, string>> = {
 const FS_GENERIC_MESSAGE = '读取文件失败，请稍后重试或使用其他应用打开。';
 const FS_CODE_RE = /(?:^|[^A-Za-z])(E[A-Z]{2,}|UNKNOWN):/;
 
-/** Absolute-path redaction (MFO-R47-01): Windows drive (both slashes), UNC, file://, POSIX. */
+/**
+ * Display-side configuration of the shared private-text authority (dispatch 144-N).
+ * The repo keeps its historical placeholder wording (`[路径已隐藏]` for every
+ * absolute path, `[redacted]` for credentials) and its 300-char cap (`…`); all
+ * path, credential and URL rules live in `shared/private-text-redaction.ts`.
+ */
 const PATH_PLACEHOLDER = '[路径已隐藏]';
-// Full-width punctuation (，。；：！？、) is a HARD path boundary: an unquoted path
-// stops before it, so guidance prose after a path (「，请检查权限后重试」) survives.
-const PATH_BOUNDARY = String.raw`\s'"<>|，。；：！？、`;
-const ABS_PATH_SOURCE = String.raw`file:\/\/[^${PATH_BOUNDARY}]+|\\\\[^${PATH_BOUNDARY}]+|(?<![A-Za-z0-9])[A-Za-z]:[\\/][^${PATH_BOUNDARY}]*|(?<![\/:\w])\/[A-Za-z0-9._~\-\u4e00-\u9fff]+(?:\/[^${PATH_BOUNDARY}]*)+`;
-const PATH_START_RE = new RegExp(ABS_PATH_SOURCE, 'g');
-const ABS_PATH_TEST_RE = new RegExp(ABS_PATH_SOURCE);
-// Node fs errors quote the path, which may contain spaces or CJK: strip the whole quoted span.
-const QUOTED_ABS_PATH_RE = /(['"])(file:\/\/[^'"]*|\\\\[^'"]*|[A-Za-z]:[\\/][^'"]*|\/[^'"]*)\1/g;
-const QUOTED_ABS_PATH_TEST_RE = /(['"])(file:\/\/[^'"]*|\\\\[^'"]*|[A-Za-z]:[\\/][^'"]*|\/[^'"]*)\1/;
+const CREDENTIAL_PLACEHOLDER = '[redacted]';
+const DISPLAY_REDACTION = {
+  mode: 'all',
+  placeholder: PATH_PLACEHOLDER,
+  homePlaceholder: PATH_PLACEHOLDER,
+  credentialPlaceholder: CREDENTIAL_PLACEHOLDER,
+} as const;
 
-// R1 (dispatch 139 rework): unquoted path segments may contain spaces, so the
-// scanner must not stop at the first whitespace. After an absolute-path start,
-// continuation segments that still look path-like — a path separator, a dotted
-// filename, or a CJK directory name — are consumed together with the joining
-// spaces. The extension stops at a plain word (prose such as "now"/"failed"),
-// a clear delimiter, a URL scheme (normal URLs are never eaten), or end of line.
-// Better over-redact than leak a private path fragment; redaction still runs
-// before the length cap, and the placeholder can never re-match (idempotent).
-const PATH_SEGMENT_RE = /^[^\s,;:!?()[\]{}"'<>|，。；：！？、（）【】《》]+/;
-const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
-function looksLikePathContinuation(segment: string): boolean {
-  if (URL_SCHEME_RE.test(segment)) return false;
-  return /[\\/]/.test(segment) || /\.[A-Za-z0-9]{1,10}/.test(segment) || /[\u4e00-\u9fff]/.test(segment);
-}
-function redactUnquotedAbsolutePaths(text: string): string {
-  let result = '';
-  let last = 0;
-  PATH_START_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = PATH_START_RE.exec(text)) !== null) {
-    const start = match.index;
-    let end = start + match[0].length;
-    for (;;) {
-      const rest = text.slice(end);
-      const spaces = /^ +/.exec(rest);
-      if (!spaces) break;
-      const segmentMatch = PATH_SEGMENT_RE.exec(rest.slice(spaces[0].length));
-      if (!segmentMatch || !looksLikePathContinuation(segmentMatch[0])) break;
-      end += spaces[0].length + segmentMatch[0].length;
-    }
-    result += text.slice(last, start) + PATH_PLACEHOLDER;
-    last = end;
-    PATH_START_RE.lastIndex = end;
-  }
-  return result + text.slice(last);
-}
-
+/**
+ * Whether raw text carries an absolute path. Used ONLY before redaction, to stop
+ * the broad `/decode/i` playback-error match from preempting a path-bearing error
+ * whose filename happens to contain "decode". Delegates the path grammar to the
+ * shared module (an empty placeholder makes any detected span change the text).
+ */
 function hasAbsolutePath(text: string): boolean {
-  return ABS_PATH_TEST_RE.test(text) || QUOTED_ABS_PATH_TEST_RE.test(text);
+  return redactPaths(text, { mode: 'all', placeholder: '', homePlaceholder: '' }) !== text;
 }
 
 function fsErrorMessage(raw: string): string | null {
@@ -179,17 +153,16 @@ function fsErrorMessage(raw: string): string | null {
 
 /**
  * Compact and redact an unknown frontend error before rendering it inside a
- * narrow file panel. Order (MFO-R47-01): fixed host prose → template patterns →
- * Node fs code classification → unknown-text cleanup. Cleanup is single-line,
- * strips ABSOLUTE paths (quoted spans first; unquoted spans extend across spaces
- * while continuation segments look path-like — R1), then URL credentials/query
- * strings, bearer/token prefixes
- * and key=value secrets, then caps length — redaction always precedes truncation
- * so a path crossing the 300-char boundary can never leak a fragment. Unknown
- * non-Chinese text gains the `操作失败：` prefix; already-localized text (the
- * plugin's own Chinese notices, or a previous funnel pass) passes through
- * unchanged, which makes the double funnel call in file-panel.tsx idempotent.
- * Normal URLs, `audio/mpeg` and slash prose are never treated as paths.
+ * narrow file panel. Order (MFO-R47-01, rewired by dispatch 144-N): fixed host
+ * prose → template patterns → Node fs code classification → unknown-text cleanup.
+ * Those classification reads run on the RAW error before any redaction. Cleanup
+ * is single-line, then delegates ALL path / credential / URL-query redaction and
+ * the final strict cap to the shared private-text authority (redaction always
+ * precedes truncation, so a path crossing the 300-char boundary cannot leak a
+ * fragment). Unknown non-Chinese text gains the `操作失败：` prefix; already-
+ * localized text (the plugin's own Chinese notices, or a previous funnel pass)
+ * passes through unchanged, which makes the double funnel call in file-panel.tsx
+ * idempotent. Normal URLs, `audio/mpeg` and slash prose are never treated as paths.
  */
 export function sanitizeUiErrorMessage(error: unknown, maxChars: number = MAX_UI_ERROR_CHARS): string {
   const raw = error instanceof Error ? error.message : String(error ?? '');
@@ -207,22 +180,16 @@ export function sanitizeUiErrorMessage(error: unknown, maxChars: number = MAX_UI
   } else {
     const singleLine = raw.replace(/[\r\n\t]+/g, ' ');
     const localized = /^[\u4e00-\u9fff]/.test(singleLine.trimStart());
-    let cleaned = singleLine
-      .replace(QUOTED_ABS_PATH_RE, PATH_PLACEHOLDER);
-    cleaned = redactUnquotedAbsolutePaths(cleaned)
-      .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+:[^\s/@]*@/gi, '$1[redacted]@')
-      .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#]+)\?[^\s#]*/gi, '$1?[redacted]')
-      .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
-      .replace(/\b(?:github_pat_|gh[pousr]_|glpat-|xox[a-z]-|xapp-|sk-|AIza)[A-Za-z0-9_-]{8,}\b/g, '[redacted]')
-      .replace(/\b(api[_-]?key|access[_-]?token|token|secret|password)\s*[:=]\s*[^\s,;'"&]+/gi, '$1=[redacted]')
+    let cleaned = redactPrivateText(singleLine, DISPLAY_REDACTION)
       .replace(/\s{2,}/g, ' ')
       .trim();
     if (!cleaned) cleaned = '操作失败，请稍后重试。';
     else if (!localized) cleaned = `操作失败：${cleaned}`;
     text = cleaned;
   }
-  if (text.length <= maxChars) return text;
-  return `${text.slice(0, Math.max(0, maxChars - 1))}…`;
+  // Final pass applies the shared strict cap (marker counted INSIDE maxChars).
+  // Running the funnel on already-redacted text is idempotent.
+  return redactPrivateText(text, { ...DISPLAY_REDACTION, maxLength: maxChars, truncationMarker: '…' });
 }
 
 /**

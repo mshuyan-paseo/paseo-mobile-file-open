@@ -1,23 +1,57 @@
 /**
- * Unified path-redaction acceptance vectors (dispatch 139 supplement).
- * The 20 synthetic samples live IN this repo (tests/path-redaction-vectors.json) —
- * no runtime reference to any file outside the repo. For each vector:
- *   - base: funnel(input) must exclude every mustNotContain, include every
- *     mustContain, be idempotent, and stay within the cap;
- *   - long-prefix: a neutral prefix sized so the absolute path crosses this repo's
- *     truncation boundary — redaction precedes truncation, so no path fragment may
- *     leak, the result stays capped and idempotent.
- * Full-width punctuation (，。；：！？、) is a HARD path boundary: guidance prose
- * after a path (e.g. 「，请检查权限后重试」) must survive.
+ * Unified private-text acceptance vectors (dispatch 139 supplement; synced from
+ * the 144-M master with 237 vectors, dispatch 144-N).
+ *
+ * The synthetic samples live IN this repo (tests/path-redaction-vectors.json) —
+ * no runtime reference to any file outside the repo. Every vector is exercised:
+ *   - plain vectors run through THIS repo's real display funnel
+ *     (`sanitizeUiErrorMessage`), which keeps two documented MFO behaviours the
+ *     generic vectors do not model:
+ *       * Node fs error codes are classified BEFORE redaction into fixed Chinese
+ *         prose (REQ-01 / MFO-R47-01) — the mapped Chinese must be exact, and
+ *         every mustNotContain sentinel must still be absent;
+ *       * the historical credential placeholder is `[redacted]` (configured on
+ *         the shared module), so placeholder-bearing mustContain entries are
+ *         compared after normalising that placeholder to the generic `[REDACTED]`.
+ *   - vectors carrying explicit `options` target the shared module's optional
+ *     modes (homeDirs / mode home / redactEmails), so they run against
+ *     `redactPrivateText` with exactly those options; the repo display funnel
+ *     deliberately does not turn on email masking.
+ * Full-width punctuation (，。；：！？、) and the other wording in the fixture stay
+ * unchanged; long prefixes use neutral repeated words rather than one >=32-char
+ * alphanumeric run, so the cap boundary is genuinely crossed after redaction.
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { sanitizeUiErrorMessage, MAX_UI_ERROR_CHARS } from '../shared/file-actions.ts';
+import { redactPrivateText } from '../shared/private-text-redaction.ts';
 
 const CAP = MAX_UI_ERROR_CHARS;
 const funnel = (s) => sanitizeUiErrorMessage(s);
 const vectors = JSON.parse(readFileSync(new URL('./path-redaction-vectors.json', import.meta.url), 'utf8')).vectors;
+
+// REQ-01 / MFO-R47-01: fs error codes map to fixed Chinese before any redaction.
+const FS_EXPECTED = {
+  EACCES: '权限不足，无法读取此文件，请检查文件权限后重试。',
+  EPERM: '权限不足，无法读取此文件，请检查文件权限后重试。',
+  EBUSY: '文件正被其他程序占用，请关闭占用程序后重试。',
+  ENOENT: '文件不存在或已被移动，请刷新文件列表后重试。',
+  EMFILE: '系统打开的文件过多，暂时无法读取此文件，请稍后重试。',
+  ENFILE: '系统打开的文件过多，暂时无法读取此文件，请稍后重试。',
+  EIO: '读取文件时发生输入/输出错误，请检查磁盘或文件状态后重试。',
+  EISDIR: '该路径是文件夹，无法作为文件预览或试听。',
+  ENOTDIR: '路径中的某一段不是文件夹，无法读取此文件。',
+};
+const FS_GENERIC = '读取文件失败，请稍后重试或使用其他应用打开。';
+const FS_CODE_RE = /(?:^|[^A-Za-z])(E[A-Z]{2,}|UNKNOWN):/;
+function fsMapped(raw) {
+  const match = FS_CODE_RE.exec(raw);
+  if (!match) return null;
+  return Object.hasOwn(FS_EXPECTED, match[1]) ? FS_EXPECTED[match[1]] : FS_GENERIC;
+}
+const normalizePlaceholder = (text) => text.replaceAll('[redacted]', '[REDACTED]');
+const sharedWithOptions = (input, options) => redactPrivateText(input, { ...options, maxLength: CAP, truncationMarker: '…' });
 
 // First absolute-path start offset (drive / UNC / file:// / POSIX), to size the prefix
 // so the path straddles the cap boundary. -1 when the sample has no path.
@@ -29,23 +63,43 @@ function pathOffset(input) {
 function longPrefix(input) {
   const off = pathOffset(input);
   const len = off >= 0 ? Math.max(0, CAP - 6 - off) : CAP;
-  return 'x'.repeat(len) + (off >= 0 ? ' ' : '');
+  // Neutral repeated words (never a >=32-char alphanumeric run, which the shared
+  // credential heuristic would mask) so redaction leaves the prefix intact and
+  // the path really crosses the 300-char truncation boundary.
+  return 'neutral '.repeat(Math.ceil(len / 8)) + (off >= 0 ? ' ' : '');
 }
 
 for (const v of vectors) {
-  test(`path-vector ${v.id}: base mustNotContain/mustContain/idempotent`, () => {
+  test(`path-vector ${v.id}: base obeys repo funnel or explicit shared options, idempotent`, () => {
+    if (v.options) {
+      const out = redactPrivateText(v.input, v.options);
+      for (const f of v.mustNotContain) assert.ok(!out.includes(f), `${v.id}: must not contain ${f}: ${out}`);
+      for (const c of v.mustContain) assert.ok(out.includes(c), `${v.id}: must contain ${c}: ${out}`);
+      assert.equal(redactPrivateText(out, v.options), out, `${v.id}: idempotent with its options`);
+      return;
+    }
     const out = funnel(v.input);
     for (const f of v.mustNotContain) assert.ok(!out.includes(f), `${v.id}: must not contain ${f}: ${out}`);
-    for (const c of v.mustContain) assert.ok(out.includes(c), `${v.id}: must contain ${c}: ${out}`);
+    const mapped = fsMapped(v.input);
+    if (mapped !== null) {
+      assert.equal(out, mapped, `${v.id}: repo fs mapping wins and the private payload is gone`);
+      assert.equal(funnel(out), out, `${v.id}: idempotent`);
+      assert.ok(out.length <= CAP, `${v.id}: capped (${out.length})`);
+      return;
+    }
+    const normalized = normalizePlaceholder(out);
+    for (const c of v.mustContain) assert.ok(normalized.includes(normalizePlaceholder(c)), `${v.id}: must contain ${c}: ${out}`);
     assert.equal(funnel(out), out, `${v.id}: idempotent`);
     assert.ok(out.length <= CAP, `${v.id}: capped (${out.length})`);
   });
 
   test(`path-vector ${v.id}: long prefix crosses the ${CAP}-char boundary, no fragment leaks`, () => {
-    const out = funnel(longPrefix(v.input) + v.input);
+    const input = longPrefix(v.input) + v.input;
+    const out = v.options ? sharedWithOptions(input, v.options) : funnel(input);
     for (const f of v.mustNotContain) assert.ok(!out.includes(f), `${v.id}: long must not contain ${f}: ${out}`);
     assert.ok(out.length <= CAP, `${v.id}: long capped (${out.length})`);
-    assert.equal(funnel(out), out, `${v.id}: long idempotent`);
+    const again = v.options ? sharedWithOptions(out, v.options) : funnel(out);
+    assert.equal(again, out, `${v.id}: long idempotent`);
   });
 }
 

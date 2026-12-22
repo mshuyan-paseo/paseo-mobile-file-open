@@ -586,3 +586,34 @@ test('MFO-R47-01: an fs error whose filename contains "decode" is never misrepor
   assert.equal(f.state().error, '权限不足，无法读取此文件，请检查文件权限后重试。');
   assert.ok(!f.state().error.includes('无法解码'), 'the broad /decode/i match must not preempt the fs classification');
 });
+
+// ---------------------------------------------------------------------------
+// D144-N (dispatch 144): shared private-text redaction at the real exits.
+// Spaced / apostrophe paths and a prefix-glued credential (`PGPASSWORD=…`) must
+// disappear from the final panel error while the failure reason survives.
+// ---------------------------------------------------------------------------
+test('D144-N: audio and preview exits hide spaced/apostrophe paths and a PGPASSWORD value, keeping the reason', async () => {
+  const raw = "failed to launch C:\\Program Files (x86)\\Secret App\\bin\\run.exe now; custom failure at 'C:\\Users\\O'Brien\\My Docs\\annual report.txt'; PGPASSWORD=syntheticPGPASS123 rejected";
+  const forbidden = ['Program Files', 'x86', 'Secret App', 'run.exe', "O'Brien", 'My Docs', 'annual report.txt', 'syntheticPGPASS123', 'C:\\', 'PGPASSWORD=syntheticPGPASS123'];
+  const check = (message, label) => {
+    for (const marker of ['操作失败：failed to launch', 'custom failure at', 'rejected', 'PGPASSWORD=[redacted]']) {
+      assert.ok(message.includes(marker), `${label} keeps ${marker}: ${message}`);
+    }
+    for (const secret of forbidden) assert.ok(!message.includes(secret), `${label} must not leak ${secret}: ${message}`);
+    assert.ok(message.length <= 300, `${label} stays capped: ${message.length}`);
+    assert.equal(sanitizeUiErrorMessage(message), message, `${label} is idempotent on the second display pass`);
+  };
+
+  // Audio exit: playAudio rejects with the mixed diagnostic → playbackErrorMessage.
+  const audio = setup({ playAudio: async () => { throw new Error(raw); } });
+  audio.bytes.resolve(new Uint8Array([1, 2, 3]));
+  await audio.operations.run('audio', audio.file);
+  check(audio.state().error, 'audio exit');
+  assertIdle(audio.state());
+
+  // Preview exit: file.url() rejects with the same diagnostic → sanitizeUiErrorMessage.
+  const preview = setup();
+  await preview.operations.run('preview', { ...preview.file, url: () => Promise.reject(new Error(raw)) });
+  check(preview.state().error, 'preview exit');
+  assertIdle(preview.state());
+});
