@@ -233,6 +233,48 @@ try {
     await page.waitForSelector('[role="button"][aria-label="在 Paseo 内试听"]');
   });
 
+  // MFO-R47-01 (dispatch 139): the daemon passes Node fs errors through verbatim, so a
+  // real unreadable file surfaces `EACCES: permission denied, open 'E:\私有目录\…'`.
+  // The panel must show the Chinese classification with ZERO path/code leakage, at
+  // desktop width AND at a 390px mobile width (real pixels, trusted clicks).
+  await test('MFO-R47-01 桌面宽屏：真实 EACCES fs 错误（含私有路径）试听出口中文可见且零路径泄漏', async () => {
+    await page.evaluate(() => {
+      window.fixture.switchFile('/w/song.mp3');
+      window.fixture.failNextRead('/w/song.mp3', "EACCES: permission denied, open 'E:\\公司私有目录\\机密 录音.mp3'");
+    });
+    await page.waitForSelector('[role="button"][aria-label="在 Paseo 内试听"]');
+    await pressButton('在 Paseo 内试听');
+    await page.waitForFunction(() => (document.getElementById('root').textContent ?? '').includes('权限不足，无法读取此文件'));
+    const rect = await readFailurePixels('权限不足，无法读取此文件');
+    assert.ok(rect && rect.height > 0 && rect.width > 0, `error pixels: ${JSON.stringify(rect)}`);
+    const bodyText = await page.evaluate(() => document.getElementById('root').textContent ?? '');
+    for (const forbidden of ['EACCES', 'E:\\', '公司私有目录', '机密', 'permission denied']) {
+      assert.ok(!bodyText.includes(forbidden), `the panel must not leak ${forbidden}`);
+    }
+  });
+
+  await test('MFO-R47-01 390 宽移动端：web PDF 自动预览出口真实 EBUSY fs 错误中文可见且零路径泄漏', async () => {
+    await page.evaluate(() => {
+      window.fixture.setPaneWidth(390);
+      window.fixture.setCompact(true);
+      window.fixture.files.get('/w/small.pdf').deleted = false;
+      window.fixture.failNextRead('/w/small.pdf', "EBUSY: resource busy or locked, open 'E:\\私有 目录\\报告.pdf'");
+      window.fixture.switchFile('/w/small.pdf');
+    });
+    await page.waitForFunction(() => (document.getElementById('root').textContent ?? '').includes('文件正被其他程序占用'));
+    const bounds = await rectOf('[data-pane-bounds]');
+    assert.ok(bounds && bounds.width === 390, `390px mobile bounds: ${JSON.stringify(bounds)}`);
+    const rect = await readFailurePixels('文件正被其他程序占用');
+    assert.ok(rect && rect.height > 0 && rect.width > 0 && rect.width <= 390, `error pixels inside 390px: ${JSON.stringify(rect)}`);
+    const bodyText = await page.evaluate(() => document.getElementById('root').textContent ?? '');
+    for (const forbidden of ['EBUSY', 'E:\\', '私有', 'resource busy']) {
+      assert.ok(!bodyText.includes(forbidden), `the panel must not leak ${forbidden}`);
+    }
+    // Restore the desktop layout and the file the following iOS share case relies on.
+    await page.evaluate(() => { window.fixture.setPaneWidth(null); window.fixture.setCompact(false); window.fixture.switchFile('/w/song.mp3'); });
+    await page.waitForSelector('[role="button"][aria-label="在 Paseo 内试听"]');
+  });
+
   await test('iOS 模拟：试听中真实点击分享不被锁，系统分享收到本机 file:// 与文件名', async () => {
     await page.evaluate(() => { window.fixture.setPlatform('ios'); window.fixture.playbackDelayMs = 800; window.fixture.resetPlayCalls(); window.fixture.resetShareCalls(); });
     await page.waitForSelector('[role="button"][aria-label="使用其他应用打开"]');

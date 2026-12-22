@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { createPanelOperations, EMPTY_PANEL_STATE, FILE_DELETED_MESSAGE } from '../client/panel-operations.ts';
+import { sanitizeUiErrorMessage } from '../shared/file-actions.ts';
 
 /** A promise resolved by the test, to let a result arrive after its operation was superseded. */
 function deferred() {
@@ -529,4 +530,59 @@ test('MFO-R46-01 anchor: a deletion still wins with the single Chinese notice', 
   assert.equal(f.state().message, FILE_DELETED_MESSAGE);
   assert.equal(f.state().error, '', 'the delete path never renders an error string');
   assert.equal(f.state().deleted, true);
+});
+
+// ---------------------------------------------------------------------------
+// MFO-R47-01 (dispatch 139): the daemon passes Node fs errors through verbatim
+// (EACCES/EBUSY/ENOENT with the private absolute path). Every non-delete exit —
+// preview url(), share url(), audio readBytes(), playAudio() — must surface the
+// friendly Chinese classification, never the English original or the path, and
+// the second funnel pass (file-panel.tsx) must be identical.
+// ---------------------------------------------------------------------------
+
+test('MFO-R47-01: preview, share and audio exits surface Chinese for real fs error shapes, never paths', async () => {
+  const shapes = [
+    [`EACCES: permission denied, open 'E:\\公司 私有目录\\机密 录音.mp3'`, '权限不足，无法读取此文件，请检查文件权限后重试。'],
+    [`EBUSY: resource busy or locked, open 'D:\\work\\locked.mp3'`, '文件正被其他程序占用，请关闭占用程序后重试。'],
+    [`ENOENT: no such file or directory, open '/home/zhangsan/private/gone.mp3'`, '文件不存在或已被移动，请刷新文件列表后重试。'],
+  ];
+  for (const [message, expected] of shapes) {
+    const preview = setup();
+    await preview.operations.run('preview', { ...preview.file, url: () => Promise.reject(new Error(message)) });
+    assert.equal(preview.state().error, expected, 'preview exit');
+    assert.equal(sanitizeUiErrorMessage(preview.state().error), expected, 'preview second funnel pass');
+    assertIdle(preview.state());
+
+    const share = setup();
+    await share.operations.run('share', { ...share.file, url: () => Promise.reject(new Error(message)) });
+    assert.equal(share.state().error, expected, 'share exit');
+    assert.equal(sanitizeUiErrorMessage(share.state().error), expected, 'share second funnel pass');
+    assertIdle(share.state());
+
+    const read = setup();
+    await read.operations.run('audio', { ...read.file, readBytes: () => Promise.reject(new Error(message)) });
+    assert.equal(read.state().error, expected, 'audio readBytes exit');
+    assert.equal(read.played.length, 0, 'nothing is played when the bytes cannot be read');
+    assertIdle(read.state());
+
+    const play = setup({ playAudio: async () => { throw new Error(message); } });
+    play.bytes.resolve(new Uint8Array([1]));
+    await play.operations.run('audio', play.file);
+    assert.equal(play.state().error, expected, 'playAudio exit');
+    assertIdle(play.state());
+
+    for (const s of [preview.state().error, share.state().error, read.state().error, play.state().error]) {
+      for (const forbidden of ['E:\\', 'D:\\', '/home/', '私有', '机密', 'zhangsan', 'EACCES', 'EBUSY', 'ENOENT', 'permission denied']) {
+        assert.ok(!s.includes(forbidden), `must not leak ${forbidden}: ${s}`);
+      }
+    }
+  }
+});
+
+test('MFO-R47-01: an fs error whose filename contains "decode" is never misreported as a decode failure', async () => {
+  const f = setup({ playAudio: async () => { throw new Error(`EACCES: permission denied, open 'E:\\music\\decode playlist.mp3'`); } });
+  f.bytes.resolve(new Uint8Array([1]));
+  await f.operations.run('audio', f.file);
+  assert.equal(f.state().error, '权限不足，无法读取此文件，请检查文件权限后重试。');
+  assert.ok(!f.state().error.includes('无法解码'), 'the broad /decode/i match must not preempt the fs classification');
 });

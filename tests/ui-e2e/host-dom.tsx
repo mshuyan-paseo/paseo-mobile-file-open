@@ -71,6 +71,8 @@ export const fixture = {
   uiEmitter: new Emitter(),
   currentPath: "" as string,
   compact: false,
+  /** Optional pane width override (dispatch 139: a 390px mobile-width case); null = compact?420:900. */
+  paneWidth: null as number | null,
 };
 (globalThis as any).window.fixture = fixture;
 

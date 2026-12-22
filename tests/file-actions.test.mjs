@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { closeSync, mkdirSync, openSync, readSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import {
   AUDIO_PREVIEW_LIMIT_BYTES,
@@ -10,6 +13,7 @@ import {
   playbackErrorMessage,
   previewKind,
   previewLocalFile,
+  sanitizeUiErrorMessage,
   shareOnIOS,
   toBase64,
   toBase64Portable,
@@ -84,8 +88,10 @@ test('playbackErrorMessage explains the SDK playback errors and passes unknown o
   assert.equal(playbackErrorMessage(decode), '当前设备无法解码此音频，请使用其他应用打开。');
   assert.equal(playbackErrorMessage(new Error('The operation was unable to decode audio data')), '当前设备无法解码此音频，请使用其他应用打开。');
   assert.equal(playbackErrorMessage(new Error('Audio must have an audio MIME type, such as audio/wav')), '音频数据无效，无法试听。');
-  assert.equal(playbackErrorMessage(new Error('Network request failed')), 'Network request failed');
-  assert.equal(playbackErrorMessage('plain text'), 'plain text');
+  // MFO-R47-01 (dispatch 139): unknown errors gain a Chinese failure prefix; the
+  // sanitized detail is kept, never a raw private path.
+  assert.equal(playbackErrorMessage(new Error('Network request failed')), '操作失败：Network request failed');
+  assert.equal(playbackErrorMessage('plain text'), '操作失败：plain text');
 });
 
 test('previewKind classifies preview targets and leaves archives to other apps', () => {
@@ -246,5 +252,206 @@ test('MFO-R46-01: the audio path maps the same host strings via playbackErrorMes
   // The existing playback mappings are untouched.
   assert.equal(mod.playbackErrorMessage(new Error('Playback stopped')), '播放已停止。');
   assert.equal(mod.playbackErrorMessage(new Error('Audio playback requires a user interaction')), '浏览器要求播放由用户操作触发，请再点一次“在 Paseo 内试听”。');
-  assert.equal(mod.playbackErrorMessage(new Error('Network request failed')), 'Network request failed', 'unknown errors still pass through');
+  assert.equal(mod.playbackErrorMessage(new Error('Network request failed')), '操作失败：Network request failed', 'unknown errors gain the Chinese failure prefix (MFO-R47-01)');
+});
+
+// ---------------------------------------------------------------------------
+// MFO-R47-01 (dispatch 139, audit-138-z2 §2): the daemon passes Node fs errors
+// through VERBATIM (getErrorMessage returns error.message; openFileForRead is a
+// bare fs.open). The single funnel must classify them by error code, map every
+// reachable fixed host string, strip absolute paths from unknown text, and stay
+// idempotent (file-panel.tsx runs the funnel a second time on state.error).
+// Host source anchors: fix-139/host-probe*.log (real 0.22.2 asar + web bundle).
+// ---------------------------------------------------------------------------
+
+const FS_EXPECTED = {
+  EACCES: '权限不足，无法读取此文件，请检查文件权限后重试。',
+  EPERM: '权限不足，无法读取此文件，请检查文件权限后重试。',
+  EBUSY: '文件正被其他程序占用，请关闭占用程序后重试。',
+  ENOENT: '文件不存在或已被移动，请刷新文件列表后重试。',
+  EMFILE: '系统打开的文件过多，暂时无法读取此文件，请稍后重试。',
+  ENFILE: '系统打开的文件过多，暂时无法读取此文件，请稍后重试。',
+  EIO: '读取文件时发生输入/输出错误，请检查磁盘或文件状态后重试。',
+  EISDIR: '该路径是文件夹，无法作为文件预览或试听。',
+  ENOTDIR: '路径中的某一段不是文件夹，无法读取此文件。',
+};
+const FS_GENERIC = '读取文件失败，请稍后重试或使用其他应用打开。';
+
+/** Assert a funnel result is the expected Chinese, leaks no path/code, and is idempotent. */
+function assertChineseFunnel(raw, expected, label) {
+  const once = sanitizeUiErrorMessage(raw);
+  assert.equal(once, expected, `${label}: first pass`);
+  assert.equal(sanitizeUiErrorMessage(once), expected, `${label}: second pass must be identical (idempotent)`);
+  assert.ok(once.length <= 300, `${label}: capped`);
+}
+
+test('MFO-R47-01: real Node fs errors (live ENOENT/EISDIR/ENOTDIR with private paths) map to Chinese', async (t) => {
+  const base = join(tmpdir(), `mfo-139-${process.pid}`);
+  const dir = join(base, '私有 目录');
+  const plainFile = join(base, 'blocker.txt');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(plainFile, 'x');
+  t.after(() => { rmSync(base, { recursive: true, force: true }); });
+
+  // Live ENOENT: the real Node message carries the absolute path with spaces + CJK.
+  let enoent;
+  try { openSync(join(dir, '不存在 的录音.mp3'), 'r'); } catch (error) { enoent = error; }
+  assert.ok(enoent, 'ENOENT must be thrown');
+  assert.equal(enoent.code, 'ENOENT');
+  assert.ok(enoent.message.includes(dir), `real shape must carry the path: ${enoent.message}`);
+  assertChineseFunnel(enoent, FS_EXPECTED.ENOENT, 'live ENOENT');
+  assert.ok(!sanitizeUiErrorMessage(enoent).includes('mfo-139'), 'no temp-root fragment');
+
+  // Live EISDIR: reading a directory handle fails with EISDIR on every platform.
+  let eisdir;
+  const fd = openSync(dir, 'r');
+  try { readSync(fd, Buffer.alloc(1), 0, 1, 0); } catch (error) { eisdir = error; } finally { closeSync(fd); }
+  assert.ok(eisdir, 'EISDIR must be thrown');
+  assert.equal(eisdir.code, 'EISDIR');
+  assertChineseFunnel(eisdir, FS_EXPECTED.EISDIR, 'live EISDIR');
+
+  // Live ENOTDIR: a path segment is a regular file. Windows resolves this shape as
+  // ENOENT instead; accept the platform's real code and assert its own exact mapping
+  // (the ENOTDIR mapping itself is locked by the constructed-shape family test below).
+  let enotdir;
+  try { openSync(join(plainFile, 'child.mp3'), 'r'); } catch (error) { enotdir = error; }
+  assert.ok(enotdir, 'a real fs error must be thrown');
+  assert.ok(enotdir.code === 'ENOTDIR' || enotdir.code === 'ENOENT', `unexpected code ${enotdir.code}`);
+  assert.ok(enotdir.message.includes(plainFile), `real shape must carry the path: ${enotdir.message}`);
+  assertChineseFunnel(enotdir, FS_EXPECTED[enotdir.code], `live ${enotdir.code}`);
+});
+
+test('MFO-R47-01: every fs code family maps to Chinese, including host-prefixed and unknown E* codes', () => {
+  const shapes = [
+    ['EACCES', `EACCES: permission denied, open 'E:\\公司 私有目录\\机密 录音.mp3'`],
+    ['EPERM', `EPERM: operation not permitted, open 'E:\\private\\secret.mp3'`],
+    ['EBUSY', `EBUSY: resource busy or locked, open 'D:\\work\\locked 文档.docx'`],
+    ['ENOENT', `ENOENT: no such file or directory, open '/home/zhangsan/private/gone.mp3'`],
+    ['EMFILE', `EMFILE: too many open files, open 'E:\\music\\a.mp3'`],
+    ['ENFILE', `ENFILE: file table overflow, open 'E:\\music\\a.mp3'`],
+    ['EIO', `EIO: i/o error, read`],
+    ['EISDIR', `EISDIR: illegal operation on a directory, read`],
+    ['ENOTDIR', `ENOTDIR: not a directory, open 'E:\\file.txt\\child.mp3'`],
+  ];
+  for (const [code, message] of shapes) {
+    assertChineseFunnel(new Error(message), FS_EXPECTED[code], code);
+    assertChineseFunnel(message, FS_EXPECTED[code], `${code} plain string`);
+    const out = sanitizeUiErrorMessage(message);
+    for (const forbidden of ['E:\\', 'D:\\', '/home/', '私有', '机密', 'zhangsan', 'permission denied', code]) {
+      assert.ok(!out.includes(forbidden), `${code}: must not leak ${forbidden}: ${out}`);
+    }
+  }
+  // The host may prepend prose before the Node code; classification still wins.
+  assertChineseFunnel(
+    new Error(`RPC read failed: EBUSY: resource busy or locked, open 'E:\\私有\\locked.mp3'`),
+    FS_EXPECTED.EBUSY,
+    'host-prefixed EBUSY',
+  );
+  // Unknown E* codes and Node's UNKNOWN get the generic Chinese read failure.
+  for (const message of [
+    `ELOOP: too many symbolic links encountered, open 'E:\\loop\\a.mp3'`,
+    `ENOSPC: no space left on device, read`,
+    `UNKNOWN: unknown error, open 'E:\\私有\\x.mp3'`,
+  ]) {
+    assertChineseFunnel(new Error(message), FS_GENERIC, `generic: ${message}`);
+  }
+});
+
+test('MFO-R47-01: newly reachable host fixed strings map to Chinese (transfer/not-a-file/too-large/scope/daemon-state/transport)', () => {
+  const pairs = [
+    // daemon file-explorer/service.js @7731/@8798/@9065 (readFileHandleChunks / sniff)
+    ['File changed during transfer', '文件在传输过程中被修改，请重新打开后重试。'],
+    // service.js @4377 (readExplorerFileBytes) / @6000 (streamExplorerFile) / @9564 (version)
+    ['Requested path is not a file', '该路径不是文件（可能是文件夹），无法预览或试听。'],
+    // web index bundle @798856 + daemon handleFileExplorerRequest maxBytes branch (dispatch 139 §3.2)
+    ['File is too large to display', '文件过大，无法在应用内显示，请使用其他应用打开。'],
+    // service.js ACCESS_OUTSIDE_WORKSPACE_MESSAGE @878 (resolveScopedPath)
+    ['Access outside of workspace is not allowed', '该文件不在当前工作区范围内，无法读取。'],
+    // daemon-state-guard.js DAEMON_STATE_ACCESS_MESSAGE (assertOutsideDaemonState in the read request)
+    ['Access to Paseo daemon state is not allowed', '该文件属于 Paseo 内部状态，不允许读取。'],
+    // web index bundle unavailableError() "Transport not connected" (DAEMON_CONNECTION_LOST)
+    ['Transport not connected', '与主机的连接已断开，请检查连接后重试。'],
+  ];
+  for (const [raw, expected] of pairs) {
+    assertChineseFunnel(new Error(raw), expected, raw);
+    assertChineseFunnel(raw, expected, `${raw} plain string`);
+  }
+});
+
+test('MFO-R47-01: host template errors (transfer incomplete / request timeout family) map to Chinese', () => {
+  const pairs = [
+    // web index bundle @799091: rejectWaitersForRequestId on a chunk-count mismatch
+    ['File transfer incomplete: expected 1048576 bytes, received 524288.', '文件传输不完整，请重新打开后重试。'],
+    // web index bundle waitForWithCancel: DAEMON_REQUEST_TIMEOUT shapes
+    ['Timeout waiting for message (60000ms)', '读取超时，请稍后重试。'],
+    ['No response to file_explorer_response after 60000ms', '读取超时，请稍后重试。'],
+    ['file_explorer_response timed out (60000ms)', '读取超时，请稍后重试。'],
+  ];
+  for (const [raw, expected] of pairs) {
+    assertChineseFunnel(new Error(raw), expected, raw);
+  }
+});
+
+test('MFO-R47-01: unknown errors lose absolute paths (Windows/UNC/file:///POSIX, spaces+CJK) and gain a Chinese prefix', () => {
+  const cases = [
+    [`Something odd while opening 'E:\\Users\\张三\\My Documents\\secret plan.mp3'`, ['张三', 'secret plan', 'My Documents', 'E:\\']],
+    [`cannot access '\\\\fileserver\\private share\\salary.xlsx' now`, ['fileserver', 'salary', 'private share']],
+    [`failed to load file:///E:/Users/张三/music/song.mp3`, ['张三', 'song.mp3', 'file://']],
+    [`open '/home/zhangsan/private/notes.md' failed`, ['zhangsan', 'notes.md', '/home/']],
+    [`open 'E:/Users/张三/music/song.mp3' failed`, ['张三', 'song.mp3', 'E:/']],
+    [`stat /var/lib/secret/data.bin failed`, ['/var/lib', 'data.bin']],
+  ];
+  for (const [raw, forbidden] of cases) {
+    const out = sanitizeUiErrorMessage(new Error(raw));
+    assert.ok(out.startsWith('操作失败：'), `unknown text needs the Chinese prefix: ${out}`);
+    assert.ok(out.length <= 300);
+    for (const f of forbidden) assert.ok(!out.includes(f), `must strip ${f}: ${out}`);
+    assert.equal(sanitizeUiErrorMessage(out), out, `idempotent: ${raw}`);
+  }
+  // False-positive guards: plugin Chinese notices, slash prose, MIME types and normal URLs survive.
+  const keep = [
+    '音频 12.00 MB，超过 10.00 MB 的应用内试听上限，请使用“其他应用打开”试听。',
+    '没有取得此设备上的预览文件，请重新打开后重试。',
+    '文件已被删除或移动。',
+    '输入/输出 错误',
+    '此格式或当前客户端不支持应用内试听，请使用其他应用打开。',
+  ];
+  for (const raw of keep) assert.equal(sanitizeUiErrorMessage(raw), raw, `must not touch plugin Chinese: ${raw}`);
+  const mime = sanitizeUiErrorMessage('audio/mpeg');
+  assert.ok(mime.includes('audio/mpeg'), `MIME type must survive: ${mime}`);
+  const url = sanitizeUiErrorMessage('Fetch failed for https://example.com/a/b?sig=abc');
+  assert.ok(url.includes('https://example.com/a/b?[redacted]'), `normal URL host+path must survive: ${url}`);
+  assert.ok(!url.includes('sig=abc'));
+});
+
+test('MFO-R47-01: paths crossing the 300-char truncation boundary never leak fragments (redact before cap)', () => {
+  const longQuoted = 'x'.repeat(290) + ` open 'E:\\私有目录\\` + 'y'.repeat(300) + `.mp3'`;
+  const out = sanitizeUiErrorMessage(new Error(longQuoted));
+  assert.ok(out.length <= 300, `capped: ${out.length}`);
+  for (const f of ['私有目录', 'E:\\', '.mp3', 'yyyy']) assert.ok(!out.includes(f), `no path fragment across the cap: ${f}`);
+  assert.equal(sanitizeUiErrorMessage(out), out, 'idempotent after truncation');
+  const longUnquoted = `fail E:\\` + 'a'.repeat(400) + ' tail';
+  const out2 = sanitizeUiErrorMessage(longUnquoted);
+  assert.ok(out2.length <= 300);
+  assert.ok(!out2.includes('E:\\') && !out2.includes('aaaa'), 'unquoted long path stripped before cap');
+  assert.equal(sanitizeUiErrorMessage(out2), out2);
+});
+
+test('MFO-R47-01: playbackErrorMessage never lets /decode/i preempt an fs error whose filename contains "decode"', () => {
+  assert.equal(
+    playbackErrorMessage(new Error(`EACCES: permission denied, open 'E:\\music\\decode playlist.mp3'`)),
+    FS_EXPECTED.EACCES,
+    'fs code wins over the broad decode match',
+  );
+  assert.equal(
+    playbackErrorMessage(new Error(`EBUSY: resource busy or locked, open '/tmp/decode.mp3'`)),
+    FS_EXPECTED.EBUSY,
+  );
+  // A path-bearing unknown error is not a decode failure either.
+  const odd = playbackErrorMessage(new Error(`Strange failure open 'E:\\x\\decode.mp3'`));
+  assert.ok(odd.startsWith('操作失败：') && !odd.includes('decode.mp3') && !odd.includes('无法解码'), odd);
+  // Genuine decode failures keep their mapping.
+  const decode = Object.assign(new Error('Unable to decode audio data'), { name: 'EncodingError' });
+  assert.equal(playbackErrorMessage(decode), '当前设备无法解码此音频，请使用其他应用打开。');
+  assert.equal(playbackErrorMessage(new Error('The operation was unable to decode audio data')), '当前设备无法解码此音频，请使用其他应用打开。');
 });

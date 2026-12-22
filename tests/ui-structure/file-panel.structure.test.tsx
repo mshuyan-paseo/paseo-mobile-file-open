@@ -265,3 +265,23 @@ test("compact layout keeps the gated web PDF structure identical", async () => {
     await unmountStructure(compact);
   });
 });
+
+test("MFO-R47-01 web PDF preview error exit renders Chinese without the private path", async () => {
+  await withPlatform("web", async () => {
+    resetHarness();
+    const { file } = makeFile({ size: 1024 });
+    // The real daemon shape: getErrorMessage passes the Node fs error through verbatim.
+    harness.files[file.path] = { error: new Error("EACCES: permission denied, open 'E:\\私有目录\\a.pdf'") };
+    const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: null } as any));
+    const texts = textsOf(renderer);
+    assert.ok(texts.some((t) => t.includes("权限不足，无法读取此文件")), "the web PDF error exit shows the Chinese classification");
+    for (const t of texts) {
+      for (const forbidden of ["EACCES", "E:\\", "私有目录", "permission denied"]) {
+        assert.ok(!t.includes(forbidden), `the rendered panel must not leak ${forbidden}: ${t}`);
+      }
+    }
+    assertCleanStructure(renderer.toJSON());
+    assertNoNestedPressable(renderer.toJSON());
+    await unmountStructure(renderer);
+  });
+});

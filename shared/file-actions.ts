@@ -31,18 +31,39 @@ export const MAX_UI_ERROR_CHARS = 300;
 
 /**
  * Fixed English prose the 0.22.2 host throws on a NON-delete read / play / share
- * failure, mapped to friendly Chinese (MFO-R46-01, dispatch 137-D). Verified
- * first-hand in the real host web bundle (`app-dist/_expo/static/js/web`):
- * - `readFile` / `readFileConditional`: any status other than "modified" (daemon
- *   EACCES / EBUSY / RPC error all normalize here) → `File unavailable.`
+ * failure, mapped to friendly Chinese (MFO-R46-01 dispatch 137-D; extended by
+ * MFO-R47-01 dispatch 139). Verified first-hand in the real host (asar daemon +
+ * `app-dist/_expo/static/js/web`); anchors: `artifacts/self-check-133/fix-139/host-probe*.log`.
+ * - `readFile` / `readFileConditional`: the defensive no-error-no-file branch throws
+ *   `File unavailable.`. A daemon error is rethrown VERBATIM (`if(n.error)throw new
+ *   Error(n.error)`), and the daemon's `getErrorMessage` returns `error.message`
+ *   unchanged while `openFileForRead` is a bare `fs.open` — so Node fs errors
+ *   (EACCES/EBUSY/…) reach the panel as raw English WITH the absolute path. They are
+ *   classified by `FS_ERROR_MESSAGES` below, NOT normalized to `File unavailable.`
+ *   (the 137-D claim to the contrary was false; corrected by dispatch 139).
  * - web audio engine without an AudioContext constructor → `AudioContext unavailable`
  * - `createPluginAudioOutput().play` with no attached output → `Audio output is unavailable`
  * - expo Share without `navigator.share` → `Share is not supported in this browser`
+ * - daemon `file-explorer/service.js`: `File changed during transfer` (chunk short-read
+ *   or revision drift in readFileHandleChunks/sniff), `Requested path is not a file`
+ *   (readExplorerFileBytes / streamExplorerFile / getExplorerFileVersion)
+ * - `File is too large to display`: daemon handleFileExplorerRequest + web binary
+ *   transfer, only when `maxBytes` is set. The current plugin chain never passes
+ *   maxBytes (pane `session.read` → `readFileConditional(cwd, path)`); mapped per
+ *   dispatch 139 §3.2 as defensive coverage for a future host/SDK that does.
+ * - `Access outside of workspace is not allowed` (service.js resolveScopedPath),
+ *   `Access to Paseo daemon state is not allowed` (daemon-state-guard.js, checked by
+ *   assertOutsideDaemonState inside handleFileExplorerRequest),
+ *   `Transport not connected` (web DaemonConnectionError, DAEMON_CONNECTION_LOST).
  *
  * The delete path is deliberately absent: `PluginFileDeletedError` is handled by
  * `panel-operations.handleDeleted()` with its single Chinese notice. Host strings
  * this plugin can never reach are absent too (daemon `uploadFile` "File bytes are
- * required.", the expo attachment-picker prose, the pane "The file tab was closed.").
+ * required.", the expo attachment-picker prose, the pane "The file tab was closed."
+ * — operations are invalidated on unmount before it could render; edit/rename/list
+ * prose — the plugin never writes or lists; "Pass an audio file…raw PCM is not
+ * supported" — `audioMime` never returns audio/pcm; expo Share invariant prose —
+ * the plugin always passes a valid url/title/options object).
  *
  * This is the single authoritative map for every UI error exit: `playbackErrorMessage`
  * falls back to `sanitizeUiErrorMessage`, and `file-panel.tsx` renders `state.error`
@@ -53,30 +74,112 @@ const HOST_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   'AudioContext unavailable': '当前浏览器无法初始化音频播放，请使用其他应用打开试听。',
   'Audio output is unavailable': '当前客户端未提供音频输出，请使用其他应用打开试听。',
   'Share is not supported in this browser': '当前浏览器不支持系统分享，请使用其他应用打开。',
+  'File changed during transfer': '文件在传输过程中被修改，请重新打开后重试。',
+  'Requested path is not a file': '该路径不是文件（可能是文件夹），无法预览或试听。',
+  'File is too large to display': '文件过大，无法在应用内显示，请使用其他应用打开。',
+  'Access outside of workspace is not allowed': '该文件不在当前工作区范围内，无法读取。',
+  'Access to Paseo daemon state is not allowed': '该文件属于 Paseo 内部状态，不允许读取。',
+  'Transport not connected': '与主机的连接已断开，请检查连接后重试。',
 };
 
 /**
+ * Template-shaped host errors (dynamic byte counts / request types / timeouts).
+ * Anchored patterns so a Chinese result can never re-match (idempotent funnel).
+ * Anchors: web index bundle `File transfer incomplete: expected … bytes, received …`
+ * (rejectWaitersForRequestId) and the DAEMON_REQUEST_TIMEOUT family
+ * (`Timeout waiting for message (…ms)` / `No response to … after …ms` /
+ * `<responseType> timed out (…ms)` from waitForWithCancel + the ping-timeout wrapper).
+ */
+const HOST_ERROR_PATTERNS: readonly (readonly [RegExp, string])[] = [
+  [/^File transfer incomplete: expected \d+ bytes, received \d+\.$/, '文件传输不完整，请重新打开后重试。'],
+  [/^Timeout waiting for message \(\d+ms\)$/, '读取超时，请稍后重试。'],
+  [/^No response to \S+ after \d+ms$/, '读取超时，请稍后重试。'],
+  [/^\S+ timed out \(\d+ms\)$/, '读取超时，请稍后重试。'],
+];
+
+/**
+ * Node fs error codes → friendly Chinese (MFO-R47-01). The daemon passes the raw
+ * Node message through (`EACCES: permission denied, open 'E:\私有目录\文件'`), so the
+ * code prefix — not a fixed-string match — is the reliable classifier. A host may
+ * prepend prose before the code; the boundary tolerates that.
+ */
+const FS_ERROR_MESSAGES: Readonly<Record<string, string>> = {
+  EACCES: '权限不足，无法读取此文件，请检查文件权限后重试。',
+  EPERM: '权限不足，无法读取此文件，请检查文件权限后重试。',
+  EBUSY: '文件正被其他程序占用，请关闭占用程序后重试。',
+  ENOENT: '文件不存在或已被移动，请刷新文件列表后重试。',
+  EMFILE: '系统打开的文件过多，暂时无法读取此文件，请稍后重试。',
+  ENFILE: '系统打开的文件过多，暂时无法读取此文件，请稍后重试。',
+  EIO: '读取文件时发生输入/输出错误，请检查磁盘或文件状态后重试。',
+  EISDIR: '该路径是文件夹，无法作为文件预览或试听。',
+  ENOTDIR: '路径中的某一段不是文件夹，无法读取此文件。',
+};
+const FS_GENERIC_MESSAGE = '读取文件失败，请稍后重试或使用其他应用打开。';
+const FS_CODE_RE = /(?:^|[^A-Za-z])(E[A-Z]{2,}|UNKNOWN):/;
+
+/** Absolute-path redaction (MFO-R47-01): Windows drive (both slashes), UNC, file://, POSIX. */
+const PATH_PLACEHOLDER = '[路径已隐藏]';
+const ABS_PATH_SOURCE = String.raw`file:\/\/[^\s'"<>|]+|\\\\[^\s'"<>|]+|(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s'"<>|]*|(?<![\/:\w])\/[A-Za-z0-9._~\-\u4e00-\u9fff]+(?:\/[^\s'"<>|]*)+`;
+const ABS_PATH_RE = new RegExp(ABS_PATH_SOURCE, 'g');
+const ABS_PATH_TEST_RE = new RegExp(ABS_PATH_SOURCE);
+// Node fs errors quote the path, which may contain spaces or CJK: strip the whole quoted span.
+const QUOTED_ABS_PATH_RE = /(['"])(file:\/\/[^'"]*|\\\\[^'"]*|[A-Za-z]:[\\/][^'"]*|\/[^'"]*)\1/g;
+const QUOTED_ABS_PATH_TEST_RE = /(['"])(file:\/\/[^'"]*|\\\\[^'"]*|[A-Za-z]:[\\/][^'"]*|\/[^'"]*)\1/;
+
+function hasAbsolutePath(text: string): boolean {
+  return ABS_PATH_TEST_RE.test(text) || QUOTED_ABS_PATH_TEST_RE.test(text);
+}
+
+function fsErrorMessage(raw: string): string | null {
+  const match = FS_CODE_RE.exec(raw);
+  if (!match) return null;
+  const code = match[1]!;
+  return Object.hasOwn(FS_ERROR_MESSAGES, code) ? FS_ERROR_MESSAGES[code]! : FS_GENERIC_MESSAGE;
+}
+
+/**
  * Compact and redact an unknown frontend error before rendering it inside a
- * narrow file panel: single-line, strips URL credentials and query strings,
- * masks common bearer/token prefixes and key=value secrets, and caps length.
- * Known host prose (HOST_ERROR_MESSAGES) is translated to Chinese first, so the
- * English original never reaches the Chinese UI; the mapped text still honours
- * the same length cap.
+ * narrow file panel. Order (MFO-R47-01): fixed host prose → template patterns →
+ * Node fs code classification → unknown-text cleanup. Cleanup is single-line,
+ * strips ABSOLUTE paths (quoted spans first, so spaces/CJK inside a path survive
+ * as one redaction), then URL credentials/query strings, bearer/token prefixes
+ * and key=value secrets, then caps length — redaction always precedes truncation
+ * so a path crossing the 300-char boundary can never leak a fragment. Unknown
+ * non-Chinese text gains the `操作失败：` prefix; already-localized text (the
+ * plugin's own Chinese notices, or a previous funnel pass) passes through
+ * unchanged, which makes the double funnel call in file-panel.tsx idempotent.
+ * Normal URLs, `audio/mpeg` and slash prose are never treated as paths.
  */
 export function sanitizeUiErrorMessage(error: unknown, maxChars: number = MAX_UI_ERROR_CHARS): string {
   const raw = error instanceof Error ? error.message : String(error ?? '');
   // Object.hasOwn guards against inherited keys ("constructor", "__proto__", …).
-  const known = Object.hasOwn(HOST_ERROR_MESSAGES, raw) ? HOST_ERROR_MESSAGES[raw]! : null;
-  const singleLine = known ?? raw
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+:[^\s/@]*@/gi, '$1[redacted]@')
-    .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#]+)\?[^\s#]*/gi, '$1?[redacted]')
-    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
-    .replace(/\b(?:github_pat_|gh[pousr]_|glpat-|xox[a-z]-|xapp-|sk-|AIza)[A-Za-z0-9_-]{8,}\b/g, '[redacted]')
-    .replace(/\b(api[_-]?key|access[_-]?token|token|secret|password)\s*[:=]\s*[^\s,;'"&]+/gi, '$1=[redacted]')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-  const text = singleLine || '操作失败，请稍后重试。';
+  let mapped = Object.hasOwn(HOST_ERROR_MESSAGES, raw) ? HOST_ERROR_MESSAGES[raw]! : null;
+  if (mapped === null) {
+    for (const [pattern, chinese] of HOST_ERROR_PATTERNS) {
+      if (pattern.test(raw)) { mapped = chinese; break; }
+    }
+  }
+  if (mapped === null) mapped = fsErrorMessage(raw);
+  let text: string;
+  if (mapped !== null) {
+    text = mapped;
+  } else {
+    const singleLine = raw.replace(/[\r\n\t]+/g, ' ');
+    const localized = /^[\u4e00-\u9fff]/.test(singleLine.trimStart());
+    let cleaned = singleLine
+      .replace(QUOTED_ABS_PATH_RE, PATH_PLACEHOLDER)
+      .replace(ABS_PATH_RE, PATH_PLACEHOLDER)
+      .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+:[^\s/@]*@/gi, '$1[redacted]@')
+      .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#]+)\?[^\s#]*/gi, '$1?[redacted]')
+      .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
+      .replace(/\b(?:github_pat_|gh[pousr]_|glpat-|xox[a-z]-|xapp-|sk-|AIza)[A-Za-z0-9_-]{8,}\b/g, '[redacted]')
+      .replace(/\b(api[_-]?key|access[_-]?token|token|secret|password)\s*[:=]\s*[^\s,;'"&]+/gi, '$1=[redacted]')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    if (!cleaned) cleaned = '操作失败，请稍后重试。';
+    else if (!localized) cleaned = `操作失败：${cleaned}`;
+    text = cleaned;
+  }
   if (text.length <= maxChars) return text;
   return `${text.slice(0, Math.max(0, maxChars - 1))}…`;
 }
@@ -86,14 +189,19 @@ export function sanitizeUiErrorMessage(error: unknown, maxChars: number = MAX_UI
  * playback starts: a browser that has not seen a user interaction refuses it, and a format the
  * device cannot decode fails while decoding. Unknown errors are compacted, redacted and capped.
  */
-export function playbackErrorMessage(error:unknown):string{
-  const raw=error instanceof Error?error.message:String(error);
-  const name=error instanceof Error?error.name:'';
-  if(raw==='Audio playback requires a user interaction')return '浏览器要求播放由用户操作触发，请再点一次“在 Paseo 内试听”。';
-  if(raw==='Playback stopped')return '播放已停止。';
-  if(raw==='Audio engine destroyed')return '播放器已关闭，请重新打开文件后重试。';
-  if(name==='EncodingError'||/decode/i.test(raw))return '当前设备无法解码此音频，请使用其他应用打开。';
-  if(raw.startsWith('Audio must'))return '音频数据无效，无法试听。';
+export function playbackErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  const name = error instanceof Error ? error.name : '';
+  if (raw === 'Audio playback requires a user interaction') return '浏览器要求播放由用户操作触发，请再点一次“在 Paseo 内试听”。';
+  if (raw === 'Playback stopped') return '播放已停止。';
+  if (raw === 'Audio engine destroyed') return '播放器已关闭，请重新打开文件后重试。';
+  // MFO-R47-01: an fs error (or any path-bearing error) must reach the funnel's code
+  // classification — the broad /decode/i match would otherwise misreport a file whose
+  // NAME contains "decode" (e.g. `EACCES … open 'E:\music\decode playlist.mp3'`) as a
+  // device decode failure.
+  const fsLike = FS_CODE_RE.test(raw) || hasAbsolutePath(raw);
+  if (!fsLike && (name === 'EncodingError' || /decode/i.test(raw))) return '当前设备无法解码此音频，请使用其他应用打开。';
+  if (raw.startsWith('Audio must')) return '音频数据无效，无法试听。';
   return sanitizeUiErrorMessage(raw);
 }
 

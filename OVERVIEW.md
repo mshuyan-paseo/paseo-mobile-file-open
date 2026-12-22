@@ -8,6 +8,8 @@ WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听
 
 文件在磁盘上变化时，正在进行的试听或系统分享不会被无关的保存打断。预览的处置分两种：**≤20 MB 自动加载的网页端 PDF 由宿主 `useFileUrl` 原位替换 URL**（SDK 契约原文 “A local URL of the file, replaced when it changes on disk”），预览**不收起**、画面随新内容刷新；**已手动批准的大 PDF 与原生客户端预览**则收起已打开或正在加载的画面，退回待加载状态。文件被删除或移动时，面板收起旧预览并提示“文件已被删除或移动”，不会留下失效的画面。
 
+读取失败时面板只显示友好中文提示：权限不足、文件被其他程序占用、文件不存在或已移动、传输中被修改、读取超时等常见情况都有对应的中文说明；其他未知错误会先去掉私有绝对路径与凭据再限长显示，并以“操作失败”开头，不会把英文原文或完整私有路径直接展示出来。
+
 原生客户端（iOS、Android 等）可为 PDF、视频及 HEIC、TIFF、PSD 等图片选择“在 Paseo 内预览”，Office 类文档提供“尝试在 Paseo 内预览”，不保证每种文档都能显示。网页端（浏览器中的 Paseo）的文档框架只会初始化 PDF，因此只提供 PDF 预览按钮；视频、图片与 Office 文档请从文件菜单下载后用本机应用打开。面板内容较长时可滚动。
 
 文件面板只接管在当前平台确实能预览或试听的格式：网页端为常见音频与 PDF；原生客户端为常见音频、视频、PDF、Office 类文档及 HEIC、HEIF、TIFF、PSD 图片。清单底线 `>=0.22.2` 起宿主必供试听能力（`playAudio`），音频格式始终接管；旧版客户端的能力探测垫片已随底线升级移除。压缩包（zip、7z、rar、tar、gz）、电子书（epub、mobi）、WMA 以及 3D 模型与不透明二进制（blend、glb、gltf、stl、bin）在面板内没有任何可用操作，因此不再接管，这些文件交由 Paseo 自身的默认方式处理。
@@ -16,6 +18,8 @@ WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听
 
 ## Unreleased
 
+- 派单 139（R46 终审立项根治，仅推 dev 不发版、不改版本号、不打 tag）：
+  - `MFO-R47-01`（必修，先红后绿）：读取失败时面板不再直出英文原文与私有绝对路径。真实 0.22.2 宿主源码核实 daemon 原样透传 Node fs 错误（`getErrorMessage` 返回 `error.message`、`openFileForRead` 为裸 `fs.open`），137-D「EACCES/EBUSY 均归一为 File unavailable.」的声称为失真，已在源码注释与 REQUIREMENTS 纠正。唯一错误漏斗 `sanitizeUiErrorMessage` 根治：① 按 Node fs 错误码分类映射中文（EACCES/EPERM/EBUSY/ENOENT/EMFILE/ENFILE/EIO/EISDIR/ENOTDIR，其余 E*/UNKNOWN 通用中文）；② 宿主固定文案映射补全至 10 串（新增 `File changed during transfer`、`Requested path is not a file`、`File is too large to display`（防御性，当前链路不传 maxBytes）、`Access outside of workspace is not allowed`、`Access to Paseo daemon state is not allowed`、`Transport not connected`，均附宿主源码位置）；③ 传输不完整/请求超时模板串锚定映射；④ 未知错误先去绝对路径（Windows/UNC/file:///POSIX，引号内含空格/中文路径整体脱敏，先脱敏后截断）再加“操作失败：”中文前缀，插件自身中文提示、含 `/` 普通文字、`audio/mpeg`、正常 URL 不误伤；漏斗二次调用幂等，删除路径单一中文提示语义不变，`/decode/i` 宽匹配不再抢先命中文件名含 decode 的 fs 错误。红基线：单测 11 红 + 结构 1 红 + 真实浏览器 1 红 → 修后单测 55/55、结构 9/9、真实浏览器 17/17（新增桌面 EACCES 与 390 宽 EBUSY 两条像素断言，零路径泄漏）。
 - 派单 137-D（R46 集中根治，仅推 dev 不发版、不改版本号、不打 tag）：
   - `MFO-R46-01`（先红后绿）：非删除读取失败的已知宿主英文错误串补友好中文映射，杜绝英文原文直出中文 UI。`shared/file-actions.ts` 新增单一权威映射表 `HOST_ERROR_MESSAGES`，由 `sanitizeUiErrorMessage` 在通用清理前先行翻译，因此预览（`file.url()`）、分享（`file.url()` 与系统分享入口）、试听（`readBytes()` 与 `playAudio`）以及 `file-panel.tsx` 的二次收口全部覆盖，且中文结果幂等。映射串经真实 0.22.2 宿主 web bundle 第一手核实：`File unavailable.`（readFile/readFileConditional 非 modified 态）、`AudioContext unavailable`、`Audio output is unavailable`、`Share is not supported in this browser`。删除路径仍由 `handleDeleted()` 的单一中文提示独占，未被抢占；不可达的宿主串（daemon uploadFile、expo 附件选择器、宿主 pane）刻意不映射。先红后绿：旧代码单测 5 红 + 真实浏览器 1 红（等待中文超时）→ 修后单测 46/46、真实浏览器 15/15 全绿。
   - `MFO-R46-02`（文档纠偏）：修正两处与实际行为不符的措辞——超过 10 MB 上限的音频是**读取前直接拒绝**并提示用其他应用打开，不是“点击后按需加载”；≤20 MB 自动加载的网页端 PDF 在磁盘变更时由宿主 `useFileUrl` **原位替换 URL、预览不收起**，只有已批准的大 PDF 与原生预览才收起。

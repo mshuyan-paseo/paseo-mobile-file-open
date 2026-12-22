@@ -102,6 +102,7 @@ const bump = () => { version += 1; fixture.uiEmitter.emit(); };
 fixture.switchFile = (path: string) => { fixture.currentPath = path; bump(); };
 fixture.setPlatform = (os: "web" | "ios" | "android") => { fixture.platform = os; fixture.platformEmitter.emit(); bump(); };
 fixture.setCompact = (compact: boolean) => { fixture.compact = compact; bump(); };
+fixture.setPaneWidth = (px: number | null) => { fixture.paneWidth = px; bump(); };
 fixture.emitChanged = (path: string) => { for (const watcher of [...fixture.files.get(path)!.watchers]) watcher({ type: "changed" }); };
 fixture.deleteFile = (path: string) => {
   const record = fixture.files.get(path)!;
@@ -112,11 +113,13 @@ fixture.failNextPlayback = (message: string, name = "Error") => {
   fixture.nextPlaybackError = Object.assign(new Error(message), { name });
 };
 /**
- * MFO-R46-01 (dispatch 137-D): inject the real host's non-delete read failure. The
- * 0.22.2 web bundle throws `new Error("File unavailable.")` whenever readFile /
- * readFileConditional answers a status other than "modified" (daemon EACCES /
- * EBUSY / RPC error all normalize to that fixed string), so the double reproduces
- * the exact prose the panel would receive on a real unreadable file.
+ * MFO-R46-01 (dispatch 137-D) / MFO-R47-01 (dispatch 139): inject a non-delete read
+ * failure. The 0.22.2 web bundle throws `new Error("File unavailable.")` only in the
+ * defensive no-error-no-file branch; a daemon error is rethrown VERBATIM
+ * (`if(n.error)throw new Error(n.error)`), and the daemon's getErrorMessage returns
+ * error.message unchanged — so a real unreadable file surfaces the raw Node fs text
+ * (e.g. `EACCES: permission denied, open 'E:\私有目录\文件'`). Callers pass either the
+ * fixed host string or the real fs shape; both must end up Chinese in the panel.
  */
 fixture.failNextRead = (path: string, message = "File unavailable.") => {
   fixture.files.get(path)!.nextReadError = new Error(message);
@@ -140,7 +143,7 @@ function App() {
   const file = fileByPath(fixture.currentPath);
   return (
     <div data-host-app style={{ height: "100vh", display: "flex", flexDirection: "column", alignItems: "center", backgroundColor: "#ececec" }}>
-      <div data-pane-bounds style={{ boxSizing: "border-box", width: fixture.compact ? 420 : 900, height: 800, display: "flex", flexDirection: "column", backgroundColor: "#fff", border: "1px solid #bbb" }}>
+      <div data-pane-bounds style={{ boxSizing: "border-box", width: fixture.paneWidth ?? (fixture.compact ? 420 : 900), height: 800, display: "flex", flexDirection: "column", backgroundColor: "#fff", border: "1px solid #bbb" }}>
         <PluginFilePanelHost>
           <FilePanel
             file={file}

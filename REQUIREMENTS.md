@@ -1,7 +1,7 @@
 # 文件打开与试听 — 原始需求档案
 
 - 插件 ID：`paseo-mobile-file-open`
-- 最后更新：`2026-12-22`（派单 137-D：MFO-R46-01 非删除读取失败中文化 + MFO-R46-02 文档纠偏 + C1 舰队底线抬升 `>=0.22.2` + 母版门禁对齐）
+- 最后更新：`2026-12-22`（派单 139：MFO-R47-01 错误漏斗根治——fs 错误码分类 + 宿主固定文案补全 + 绝对路径脱敏 + 中文前缀兜底，纠正 137-D 失真归一化声称）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
 ## 需求条目
@@ -13,7 +13,7 @@
 - 验收场景与真实宿主契约：
   1. 恰好 10MB 仍可试听，超限及非有限/负 `file.size` 在读取前即拒绝（不 readBytes），`readBytes()` 返回后立即复核 `bytes.byteLength` 防 `file.size` 滞后/增大绕过；播放错误串与真实宿主 playAudio 文案一致并映射中文，未知前端错误经 `sanitizeUiErrorMessage` 单行压缩、脱敏与限长 300 字符。
   2. base64 编码（原生/btoa/纯 JS 三通道）与 Node 逐字节等价。
-  3. **非删除读取失败一律中文（MFO-R46-01，派单 137-D）**：已知宿主固定英文错误串经 `shared/file-actions.ts` 的单一权威映射表 `HOST_ERROR_MESSAGES` 翻译为友好中文，覆盖预览 `file.url()`、分享 `file.url()` 与系统分享入口、试听 `readBytes()` 与 `playAudio`，以及 `file-panel.tsx` 对 `state.error` 的二次收口（中文结果幂等、不被改写或截断）。映射串经真实 `0.22.2` 宿主 web bundle 第一手核实：`File unavailable.`（`readFile`/`readFileConditional` 非 `"modified"` 态，daemon EACCES/EBUSY/RPC error 均归一为此串）、`AudioContext unavailable`（web 音频引擎）、`Audio output is unavailable`（`createPluginAudioOutput().play` 无输出）、`Share is not supported in this browser`（expo Share 无 `navigator.share`）。删除路径不在此表：`PluginFileDeletedError` 仍由 `handleDeleted()` 输出单一中文提示，映射不得抢占。本插件不可达的宿主串（daemon `uploadFile` 的 `File bytes are required.`、expo 附件选择器、宿主 pane 的 `The file tab was closed.`）刻意不映射，避免投机覆盖。未知错误仍走既有脱敏限长契约（不削弱）。
+  3. **非删除读取失败一律中文（MFO-R46-01 派单 137-D；MFO-R47-01 派单 139 根治）**：单一权威漏斗 `sanitizeUiErrorMessage`（`playbackErrorMessage` 回退同漏斗，`file-panel.tsx:39` 二次收口同漏斗，结果幂等）按以下顺序处置：① **Node fs 错误码分类**——真实 0.22.2 daemon 的 `getErrorMessage` 原样返回 `error.message`、`openFileForRead` 是裸 `fs.open`，EACCES/EBUSY 等**不会**归一为 `File unavailable.`（137-D 的该声称为失真，已按宿主源码纠正）；漏斗按错误码前缀（兼容宿主前置文字）映射中文：EACCES/EPERM 权限不足、EBUSY 被占用、ENOENT 不存在或已移动、EMFILE/ENFILE 打开过多、EIO 输入输出错误、EISDIR/ENOTDIR 目录误用，其余 `E*` 与 UNKNOWN 给通用读取失败中文。② **宿主固定文案映射表 `HOST_ERROR_MESSAGES`（10 串，均附宿主源码位置，见 fix-139/host-probe*.log）**：`File unavailable.`（web `readFile`/`readFileConditional` 无 error 无 file 的防御分支）、`AudioContext unavailable`、`Audio output is unavailable`、`Share is not supported in this browser`、`File changed during transfer`（daemon service.js 分块短读/修订漂移）、`Requested path is not a file`（readBytes/stream/version）、`File is too large to display`（仅 maxBytes 生效时触发；本插件链路不传 maxBytes，按派单 139 §3.2 防御性映射）、`Access outside of workspace is not allowed`（resolveScopedPath）、`Access to Paseo daemon state is not allowed`（读取请求的 daemon-state 守卫）、`Transport not connected`（连接断开）。③ **模板串锚定模式**：`File transfer incomplete: expected … bytes, received …` 与请求超时族（`Timeout waiting for message (…ms)`/`No response to … after …ms`/`… timed out (…ms)`）。④ **未知错误兜底**：先单行化、去绝对路径（Windows 盘符正反斜杠、UNC、`file://`、POSIX；引号内路径整体脱敏，含空格/中文；先脱敏后截断，跨 300 字符边界的路径不留残片），再既有 URL 凭据/令牌脱敏，非中文开头加 `操作失败：` 前缀；插件自身中文提示（含 10MB 上限文案）、含 `/` 普通文字、`audio/mpeg`、正常 URL 一律不误伤。删除路径仍由 `handleDeleted()` 单一中文提示独占；`playbackErrorMessage` 的 `/decode/i` 宽匹配不得抢先命中 fs 错误或带路径错误（文件名含 decode 反例锁定）。不可达宿主串刻意不映射（uploadFile/附件选择器/pane 关闭串/编辑改名列表串/raw PCM/expo Share invariant，依据见源码注释）。真实无头浏览器断言：桌面宽屏 EACCES 与 390 宽 EBUSY 两条出口中文像素可见且零路径/零错误码泄漏。
 - 验证级别：`hybrid`
 - 自动化验证：
   - `tests/file-actions.test.mjs` :: `file sizes are formatted in B, KB and MB`
@@ -33,7 +33,19 @@
   - `tests/panel-operations.test.mjs` :: `MFO-R46-01 anchor: a deletion still wins with the single Chinese notice`
   - `tests/ui-e2e/verify-ui.mjs` :: `MFO-R46-01 试听读取失败中文映射真实渲染可见`
   - `tests/ui-e2e/verify-ui.mjs` :: `MFO-R46-01 web PDF 自动预览读取失败同样中文可见`
-- 手动/真机验证范围与最近实测：播放错误文案四串已于 0.22.0 web bundle 实测存在（2026-12-20 探针），0.22.1 web bundle 复核三条宿主错误文案与 createPlayAudio 实现锚点均在位（2026-12-20 派单 76-C 探针）；**0.22.2 复核（2026-12-22，派单 137-D）**：真实宿主 `app-dist/_expo/static/js/web` 第一手核到 `File unavailable.`（readFile/readFileConditional 非 modified 态）、`AudioContext unavailable`、`Audio output is unavailable`、`Share is not supported in this browser` 四串原文与触发上下文，并核实不可达串不予映射；中文映射已在真实无头浏览器（系统 Edge 无头回退）中以像素断言实测可见。真机解码能力依设备而异，OVERVIEW 自述部分格式尚未逐项实机验证；新增中文文案在 iOS/Android 真机的呈现属真机专属项，待用户确认。
+  - `tests/file-actions.test.mjs` :: `MFO-R47-01: real Node fs errors (live ENOENT/EISDIR/ENOTDIR with private paths) map to Chinese`
+  - `tests/file-actions.test.mjs` :: `MFO-R47-01: every fs code family maps to Chinese, including host-prefixed and unknown E* codes`
+  - `tests/file-actions.test.mjs` :: `MFO-R47-01: newly reachable host fixed strings map to Chinese (transfer/not-a-file/too-large/scope/daemon-state/transport)`
+  - `tests/file-actions.test.mjs` :: `MFO-R47-01: host template errors (transfer incomplete / request timeout family) map to Chinese`
+  - `tests/file-actions.test.mjs` :: `MFO-R47-01: unknown errors lose absolute paths (Windows/UNC/file:///POSIX, spaces+CJK) and gain a Chinese prefix`
+  - `tests/file-actions.test.mjs` :: `MFO-R47-01: paths crossing the 300-char truncation boundary never leak fragments (redact before cap)`
+  - `tests/file-actions.test.mjs` :: `MFO-R47-01: playbackErrorMessage never lets /decode/i preempt an fs error whose filename contains "decode"`
+  - `tests/panel-operations.test.mjs` :: `MFO-R47-01: preview, share and audio exits surface Chinese for real fs error shapes, never paths`
+  - `tests/panel-operations.test.mjs` :: `MFO-R47-01: an fs error whose filename contains "decode" is never misreported as a decode failure`
+  - `tests/ui-structure/file-panel.structure.test.tsx` :: `MFO-R47-01 web PDF preview error exit renders Chinese without the private path`
+  - `tests/ui-e2e/verify-ui.mjs` :: `MFO-R47-01 桌面宽屏：真实 EACCES fs 错误（含私有路径）试听出口中文可见且零路径泄漏`
+  - `tests/ui-e2e/verify-ui.mjs` :: `MFO-R47-01 390 宽移动端：web PDF 自动预览出口真实 EBUSY fs 错误中文可见且零路径泄漏`
+- 手动/真机验证范围与最近实测：播放错误文案四串已于 0.22.0 web bundle 实测存在（2026-12-20 探针），0.22.1 web bundle 复核三条宿主错误文案与 createPlayAudio 实现锚点均在位（2026-12-20 派单 76-C 探针）；0.22.2 复核（2026-12-22，派单 137-D）核到四串原文与触发上下文。**派单 139 复核（2026-12-22）**：纯内存只读探针第一手核实 daemon `getErrorMessage` 原样透传、`openFileForRead` 裸 `fs.open`、`File unavailable.` 仅为防御分支，枚举读取/预览/分享/试听链路全部可达固定串与模板串并附源码位置（fix-139/host-probe*.log）；先红后绿——旧代码单测 11 红 + 结构 1 红 + 真实浏览器 1 红（等待中文超时），修后单测 55/55、结构 9/9、真实浏览器 17/17 全绿（新增桌面 EACCES 与 390 宽 EBUSY 两条像素断言，零路径泄漏）。真机解码能力依设备而异，OVERVIEW 自述部分格式尚未逐项实机验证；新增中文文案在 iOS/Android 真机的呈现属真机专属项，待用户确认。
 
 ### REQ-02：网页端 PDF 20MB 自动预览门限
 - 状态：`active`
@@ -109,6 +121,7 @@
 
 ## 需求变更记录
 
+- `2026-12-22`（派单 139，基线 dev `4da97c3`，仅推 dev 不发版、不改版本号、不打 tag）：**MFO-R47-01 先红后绿根治**——`shared/file-actions.ts` 唯一错误漏斗新增 fs 错误码分类（EACCES/EPERM/EBUSY/ENOENT/EMFILE/ENFILE/EIO/EISDIR/ENOTDIR + 通用 E*/UNKNOWN）、宿主固定文案补全（新增 6 串，共 10 串，均附真实 0.22.2 宿主源码位置）、模板串锚定模式（传输不完整/请求超时族）、未知错误绝对路径脱敏（引号内含空格/中文路径整体替换为 `[路径已隐藏]`，先脱敏后截断）与 `操作失败：` 中文前缀；`playbackErrorMessage` 的 `/decode/i` 宽匹配让位于 fs 分类（文件名含 decode 反例锁定）；中文结果幂等、删除路径语义不变。纠正 137-D 失真声称（源码注释、REQ-01 验收 3、fixture 注释；OVERVIEW 未发布条目经 grep 核实无该声称，补 139 条目）。测试夹具新增 390 宽 paneWidth 控制。红基线：单测 11 红 + 结构 1 红 + 浏览器 1 红；绿：单测 55/55、结构 9/9、浏览器 17/17。REQ-01 验收 3 重写并补绑 12 条。证据见 `artifacts/self-check-133/fix-139/`（不入 Git）。
 - `2026-12-22`（派单 137-D，基线 dev `53cf0c0` / v0.2.9，仅推 dev 不发版、不改版本号、不打 tag）：① **MFO-R46-01 先红后绿根治**——`shared/file-actions.ts` 新增单一权威 `HOST_ERROR_MESSAGES` 映射表，由 `sanitizeUiErrorMessage` 在通用清理前先行翻译（`Object.hasOwn` 防继承键），因此 `client/panel-operations.ts:173` 的音频/非音频两个出口与 `client/file-panel.tsx:39` 的二次收口全部覆盖，无需在各出口重复硬编码；映射 4 串均经真实 0.22.2 宿主 web bundle 第一手核实，删除路径与不可达串刻意排除。旧代码单测 5 红（英文原文直出）+ 真实浏览器 1 红（等待中文超时）→ 修后单测 46/46、真实浏览器 15/15 全绿（新增 2 项像素可见检查）。② **MFO-R46-02 文档纠偏**——OVERVIEW:7 改为「超 10MB 音频读取前直接拒绝、从不加载」，OVERVIEW:9 改为「≤20MB 自动加载 web PDF 变更时宿主 `useFileUrl` 原位替换 URL、预览不收起；仅已批准大 PDF 与原生预览收起」，REQ-04 新增验收 4 锁定该口径。③ **测试替身保真度修正**——`tests/ui-e2e/fixture.tsx` 删除错误改抛真实 `PluginFileDeletedError` 实例（此前为带 name 的普通 Error，与生产 `instanceof` 判据不一致，会在「面板挂载到已删除文件」时漏出英文删除文案），并新增 `failNextRead` 注入真实宿主读取失败串。④ **C1 底线抬升**——`paseo-plugin.json` `requirements.paseo` `>=0.22.0` → `>=0.22.2`（手改），OVERVIEW 现时态底线同步。⑤ **母版对齐**——`sync-gates --apply` 同步 5 个门禁脚本 + release/release-selftest + `package.json paseoGates.sanitizers`。REQ-01 新增验收 3 并补绑 8 条、最近实测补 0.22.2 复核；REQ-04 新增验收 4 并补绑 2 条；REQ-05 最近实测更新为 2026-12-22。证据见 `artifacts/self-check-133/fix-137d/`（不入 Git）。
 - `2026-12-21`（派单 120-D）：仅推 dev 不发版，根治 `audit-117-g3.md` §2.4 五项并定向同步共享门禁母版（`check-docs.mjs`、`check-log-sanitize.mjs`）。`G3-MFO-01`：SDK 精确对齐 `@getpaseo/plugin` `0.22.2` 并同步 lockfile，`requirements.paseo` 保持 `>=0.22.0`，同步 OVERVIEW/REQ-05 及 `tests/ui-e2e/*` 注释。`G3-MFO-02`：维护绑定 `file` 的删除态标志，Web PDF 删除后小/大分支均彻底收起 220px 边框占位框及「加载 PDF 预览」「关闭预览」按钮。`G3-MFO-03`：音频试听预检查补 `Number.isFinite`/非负，并在 `readBytes()` 返回后立即复核 `bytes.byteLength` 防滞后/增长绕过。`G3-MFO-04`：`shared/file-actions.ts` 新增 `sanitizeUiErrorMessage` 统一压缩单行、脱敏 URL 凭据/查询串与常见令牌、限长 300 字符。`G3-MFO-05`：`index.client.tsx` 移除过时 `>=0.21.5`/`>=0.21.2` 注释。先红后绿（红基线 `artifacts/self-check-0222/fix-120-d/red-baseline.log`）。
 
