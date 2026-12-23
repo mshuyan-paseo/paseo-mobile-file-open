@@ -16,7 +16,7 @@ WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听
 
 原生 iOS 0.14.0 上的 MP4 预览已由用户实机确认画面、播放控件及播放正常。PDF、其他编码/格式以及网页端行为尚未逐项实机验证；不兼容时仍可外部打开。Windows 默认程序打开插件保持独立。
 
-## Unreleased
+## v0.2.10（2026-12-23）
 
 - 派单 152-A（SDK 精确对齐 Paseo 0.22.3，仅推 dev 不发版、不改版本号/tag）：`@getpaseo/plugin` 由精确 `0.22.2` 升精确 `0.22.3` 并同步 `package-lock.json`；`requirements.paseo` 保持 `>=0.22.2`（无新接口依赖，0.22.2→0.22.3 的 plugin/client/protocol/relay 包除各自 package.json 外逐字节相同）。OVERVIEW 现时态 SDK 叙述同步 0.22.3，历史条目保留；未改业务代码/版本号/母版。
 - 派单 149（共享脱敏母版定稿同步，仅推 dev 不发版）：经 `sync-gates --apply --repos paseo-mobile-file-open` 同步 `shared/private-text-redaction.ts`，定稿母版 SHA-256 `58e29410020bb707c3520ad3de4133b705f53e6b9eb8b01a5d458bf0d485d653`；新增导出 `isSensitiveKeyName`、中文凭据标签（密码/口令/密钥/令牌）与 `credential`/`credentials` 敏感词尾规则；只同步共享产物，无本仓业务代码改动。 文件面板提示与错误映射不变，全量门禁通过（typecheck/build:check/npm test/check-requirements/check-docs/check-log-sanitize/sync-gates --check）。
