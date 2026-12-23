@@ -1,6 +1,6 @@
 # 文件打开与试听
 
-在文件面板中为视频、PDF、图片与 Office 类文档提供应用内预览，为常见音频提供应用内试听，并在 iOS 上通过系统分享“使用其他应用打开”。文件经已有连接传到本机缓存，无需公开下载地址。这是纯客户端插件：Paseo 只加载 `index.client.tsx`，不会为它启动服务端进程，提供文件的主机不需要任何额外设置。需要 Paseo 0.22.2 及以上（清单要求 `>=0.22.2`，派单 137-D 抬升的舰队统一底线；SDK 对齐 `0.22.2`）。
+在文件面板中为视频、PDF、图片与 Office 类文档提供应用内预览，为常见音频提供应用内试听，并在 iOS 上通过系统分享“使用其他应用打开”。文件经已有连接传到本机缓存，无需公开下载地址。这是纯客户端插件：Paseo 只加载 `index.client.tsx`，不会为它启动服务端进程，提供文件的主机不需要任何额外设置。需要 Paseo 0.22.2 及以上（清单要求 `>=0.22.2`，派单 137-D 抬升的舰队统一底线；SDK 对齐 `0.22.3`，派单 152-A 精确升级，运行底线保持 `>=0.22.2`）。
 
 WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听”，应用内直听上限 10 MB（超过时提示使用“其他应用打开”，避免把大文件整体经中继搬运并以 base64 驻留内存），实际播放取决于设备解码能力。音频输出在开始播放时才绑定，打开文件不会占用音频设备。网页端的浏览器要求播放由用户点击触发；若浏览器拒绝了播放，面板会提示再点一次。设备无法解码时会提示改用其他应用打开。
 
@@ -18,6 +18,7 @@ WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听
 
 ## Unreleased
 
+- 派单 152-A（SDK 精确对齐 Paseo 0.22.3，仅推 dev 不发版、不改版本号/tag）：`@getpaseo/plugin` 由精确 `0.22.2` 升精确 `0.22.3` 并同步 `package-lock.json`；`requirements.paseo` 保持 `>=0.22.2`（无新接口依赖，0.22.2→0.22.3 的 plugin/client/protocol/relay 包除各自 package.json 外逐字节相同）。OVERVIEW 现时态 SDK 叙述同步 0.22.3，历史条目保留；未改业务代码/版本号/母版。
 - 派单 149（共享脱敏母版定稿同步，仅推 dev 不发版）：经 `sync-gates --apply --repos paseo-mobile-file-open` 同步 `shared/private-text-redaction.ts`，定稿母版 SHA-256 `58e29410020bb707c3520ad3de4133b705f53e6b9eb8b01a5d458bf0d485d653`；新增导出 `isSensitiveKeyName`、中文凭据标签（密码/口令/密钥/令牌）与 `credential`/`credentials` 敏感词尾规则；只同步共享产物，无本仓业务代码改动。 文件面板提示与错误映射不变，全量门禁通过（typecheck/build:check/npm test/check-requirements/check-docs/check-log-sanitize/sync-gates --check）。
 - 派单 144（MFO-Z2-01/02 根治＋接入共享私有文本脱敏，仅推 dev 不发版、不改版本号、不打 tag）：
   - 新增 `shared/private-text-redaction.ts`（sync-gates 母版同步，唯一路径/凭据/邮箱规则来源）。`shared/file-actions.ts` 删除自带路径与凭据正则：`sanitizeUiErrorMessage` 保留宿主文案表、模板锚定、fs 码中文映射、单行/空白压缩、`操作失败：` 前缀、300 上限与历史占位 `[路径已隐藏]`/`[redacted]`，路径/凭据/URL 查询串脱敏与先脱敏后截断委托共享 `redactPrivateText`；`playbackErrorMessage` 的 `/decode/i` 防误判改用共享 `redactPaths` 在原始错误上先行判定。修复撇号/空格/括号路径残片与单双引号/JSON 凭据明文，`PGPASSWORD=…` 等无分隔符前缀键名同样遮罩。

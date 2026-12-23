@@ -1,7 +1,7 @@
 # 文件打开与试听 — 原始需求档案
 
 - 插件 ID：`paseo-mobile-file-open`
-- 最后更新：`2026-12-23`（派单 144：接入共享私有文本脱敏模块，关闭 MFO-Z2-01/02）
+- 最后更新：`2026-12-23`（派单 152-A：SDK `@getpaseo/plugin` 精确对齐 `0.22.3`，运行底线保持 `>=0.22.2`，REQ-05 现时态叙述同步；前次 144 脱敏）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
 ## 需求条目
@@ -112,11 +112,11 @@
 ### REQ-05：文档现时态 SDK 版本与代码一致
 - 状态：`active`
 - 来源：用户原始指令（2026-12-20 派单 51-D G4-03，依据 r1-audit-G4.md）。
-- 原始需求：维护者按 OVERVIEW 核对升级时，现时态 SDK 叙述应与 package.json 实际 pin 一致（0.22.2），历史 changelog 原文保留。
+- 原始需求：维护者按 OVERVIEW 核对升级时，现时态 SDK 叙述应与 package.json 实际 pin 一致（0.22.3），历史 changelog 原文保留。
 - 验收场景与真实宿主契约：
-  1. OVERVIEW 首段 SDK 叙述为 0.22.2；v0.2.8/v0.2.4/v0.2.0 历史条目不改。
+  1. OVERVIEW 首段 SDK 叙述为 0.22.3；v0.2.8/v0.2.4/v0.2.0 历史条目不改。
 - 验证级别：`manual-only`
-- 自动化验证：无（文档一致性核对；最近实测 2026-12-22 派单 137-D 人工核对 OVERVIEW.md:3 与 package.json devDependency 一致（0.22.2），清单底线已抬升 `>=0.22.2` 并与 OVERVIEW 现时态叙述一致；同次复核 SDK `dist/client/file.js` 的 `useFileUrl` “replaced when it changes on disk” 契约与宿主读取失败错误串原文，据此纠偏 OVERVIEW:7/:9 两处失真措辞；历史 changelog 保留）。
+- 自动化验证：无（文档一致性核对；最近实测 2026-12-23 派单 152-A 人工核对 OVERVIEW.md:3 与 package.json devDependency 一致（0.22.3），清单底线保持 `>=0.22.2` 并与 OVERVIEW 现时态叙述一致，check-docs 机器门禁同步 PASS；SDK `dist/client/file.js` 的 `useFileUrl` “replaced when it changes on disk” 契约与宿主读取失败错误串原文沿用 2026-12-22 复核结论，历史 changelog 保留）。
 - 无法自动化的具体原因：文档现时态叙述与历史条目区分属语义核对，非运行时单测可覆盖。
 
 ## 非目标与显式取舍
@@ -127,6 +127,8 @@
 - 本次 51-D 仅推 dev，不发版、不改版本号、不动 main、不打 tag、不安装/重载插件或重启 Paseo。
 
 ## 需求变更记录
+
+- `2026-12-23`（派单 152-A 前置分批对齐，基线 dev `6768fbc` / v0.2.9，仅推 dev 不发版）：`package.json` 的 `@getpaseo/plugin` 由精确 `0.22.2` 升 `0.22.3`，`package-lock.json` 同步；`paseo-plugin.json` 的 `requirements.paseo` 保持 `>=0.22.2`；OVERVIEW 现时态 SDK 叙述与 REQ-05 同步到 0.22.3，历史条目保留。未改业务代码/版本号/母版；本阶段只跑 typecheck/build:check(本机 0.22.3)/check-docs/check-requirements，完整套件待主控安排。
 
 - `2026-12-23`（派单 144，基线 dev `2827abb`，仅推 dev 不发版、不改版本号、不打 tag）：**MFO-Z2-01/02 根治＋接入共享私有文本脱敏**——新增 `shared/private-text-redaction.ts`（sync-gates 母版同步）作为路径/凭据/邮箱唯一规则来源；`shared/file-actions.ts` 删除本仓 `ABS_PATH_SOURCE`/`QUOTED_ABS_PATH_RE`/`redactUnquotedAbsolutePaths` 及 URL/令牌/键值正则，仅在共享模块之上保留 HOST 文案表、模板锚定、fs 码中文映射、`/decode/i` 先行判断（路径探测改由共享 `redactPaths` 完成）、单行/空白压缩、`操作失败：` 前缀、300 上限与历史占位 `[路径已隐藏]`/`[redacted]`；先脱敏后截断由共享保证。`playbackErrorMessage` 与 `sanitizeUiErrorMessage` 回退链、`panel-operations.ts` 两条真实出口、`file-panel.tsx` 二次收口语义不变。同步 237 条统一向量夹具：向量测试对普通向量仍跑真实 `sanitizeUiErrorMessage`（fs 映射向量断言精确中文、凭据占位 `[redacted]` 归一后比对），带 `options` 的共享模块可选模式向量按显式选项直测共享函数；长前缀改为中性重复词以真实跨过截断边界。先红后绿：旧实现 `panel-operations` D144-N 回归红 + 真实无头浏览器 14 项后 D144-N 红（实测界面原样残留 `Files (x86)\Secret App\bin\run.exe`、`O'Brien` 路径片段与 `PGPASSWORD=syntheticPGPASS123`）→ 修后 `panel-operations`/`file-actions`/向量单测 534/534、真实浏览器 19/19 全绿（新增 D144-N 像素与零泄漏断言）。证据见 `artifacts/self-check-133/fix-144/`。
 - `2026-12-22`（派单 139 补充，基线 dev `c815f0e`，仅推 dev 不发版）：**三仓统一路径脱敏验收样例**——20 条合成样例复制入仓 `tests/path-redaction-vectors.json` 作夹具（运行时不引用仓外文件），`tests/path-redaction-vectors.test.mjs` 逐条断言 mustNotContain/mustContain/幂等，并为每条加自适应长前缀使路径跨越本仓 300 字符截断边界（先脱敏后截断、零残片）。按规则修复全角标点硬边界：无引号路径起点字符类与续段分隔符纳入 ，。；：！？、，路径止于全角标点，指引正文「，请检查权限后重试」保留（不写样例特判）。先红后绿：win-cjk-guidance base 1 红（39/40，guidance 被吞）→ 修后样例 40/40、单测 57/57 全绿。REQ-01 验收 3④ 补全角硬边界口径并补绑 3 条。证据见 `fix-139/mfo-vectors-*.log`。
