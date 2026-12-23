@@ -18,6 +18,7 @@ WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听
 
 ## Unreleased
 
+- 派单 149（共享脱敏母版定稿同步，仅推 dev 不发版）：经 `sync-gates --apply --repos paseo-mobile-file-open` 同步 `shared/private-text-redaction.ts`，定稿母版 SHA-256 `58e29410020bb707c3520ad3de4133b705f53e6b9eb8b01a5d458bf0d485d653`；新增导出 `isSensitiveKeyName`、中文凭据标签（密码/口令/密钥/令牌）与 `credential`/`credentials` 敏感词尾规则；只同步共享产物，无本仓业务代码改动。 文件面板提示与错误映射不变，全量门禁通过（typecheck/build:check/npm test/check-requirements/check-docs/check-log-sanitize/sync-gates --check）。
 - 派单 144（MFO-Z2-01/02 根治＋接入共享私有文本脱敏，仅推 dev 不发版、不改版本号、不打 tag）：
   - 新增 `shared/private-text-redaction.ts`（sync-gates 母版同步，唯一路径/凭据/邮箱规则来源）。`shared/file-actions.ts` 删除自带路径与凭据正则：`sanitizeUiErrorMessage` 保留宿主文案表、模板锚定、fs 码中文映射、单行/空白压缩、`操作失败：` 前缀、300 上限与历史占位 `[路径已隐藏]`/`[redacted]`，路径/凭据/URL 查询串脱敏与先脱敏后截断委托共享 `redactPrivateText`；`playbackErrorMessage` 的 `/decode/i` 防误判改用共享 `redactPaths` 在原始错误上先行判定。修复撇号/空格/括号路径残片与单双引号/JSON 凭据明文，`PGPASSWORD=…` 等无分隔符前缀键名同样遮罩。
   - 同步 237 条统一向量夹具；向量测试普通项仍走真实显示漏斗（fs 映射项断言精确中文、占位归一），显式 `options` 项直测共享可选模式，长前缀用中性重复词真实跨过 300 字符边界。新增 D144-N 真实出口单测与真实无头浏览器桌面宽屏像素/零泄漏回归（混合 `Program Files (x86)`、`O'Brien` 路径与 `PGPASSWORD=…` 诊断，原因与占位符保留）。先红后绿，证据见 `artifacts/self-check-133/fix-144/`。
