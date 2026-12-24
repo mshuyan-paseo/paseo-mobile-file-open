@@ -18,6 +18,9 @@ WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听
 
 ### Unreleased
 
+- 派单 220-A 阶段二（仅推 `origin dev` 不发版，版本保持 `0.2.10`）：经 `sync-gates --apply --repos paseo-mobile-file-open` 同步 220-M 共享脱敏母版 `shared/private-text-redaction.ts`（SHA-256 `f165b1e5…`）与 444 条向量（`tests/path-redaction-vectors.json`，SHA-256 `a711ddcb…`）；`tests/fix218a-redaction.test.mjs` 既有脱敏测试补 220-M 回归，经真实显示漏斗 `sanitizeUiErrorMessage` 与试听未知兜底 `playbackErrorMessage` 覆盖 `"alice@example.com"@example.org`、`user@[192.168.1.1]`、`alice@example.网站优化`（保留“优化”）、`alice@example.mov`（整封）、`clip@2x.mov`（原样可读），逐项断言精确输出与幂等，旧 217-M 副本先红后同步转绿；当前向量夹具计数/标题更新 444（历史 218-A 的 353/215-A 的 292 记录保留）。证据 `artifacts/self-check-204/fix-220a/stage2/`（不入 Git）。
+
+
 - 派单 207-D（MFO-01 必修缺陷根治 + MFO-02 SDK/底线对齐；仅推 dev，版本号保持 `0.2.10`，不发版、不改 tag）：
   - `MFO-01`：`shared/file-actions.ts` 的 `DISPLAY_REDACTION` 显式启用 `redactEmails: true`，邮箱占位 `[邮箱已隐藏]`。生产显示漏斗 `sanitizeUiErrorMessage`、试听未知错误兜底 `playbackErrorMessage`、以及面板 preview/share/audio 真实出口现统一遮蔽普通邮箱（含带 `+` 标签本地部如 `alice+tag@example.com`、URL 路径内嵌地址、`AudioContext unavailable: …` 前缀未知兜底）；保留既有路径 `[路径已隐藏]`、凭据 `[redacted]`、先脱敏后 300 字上限截断与幂等，正常 URL/MIME/插件中文不误伤。`REQUIREMENTS.md` REQ-01 纠正「邮箱默认关」旧口径为 SELF-CHECK 规则 4「普通邮箱一律遮蔽」并新增验收 4 与测试绑定；新增生产漏斗单测、真实面板出口单测、`verify:ui` 真实浏览器试听与 web PDF 未知错误像素/零泄漏回归；共享向量夹具保持与母版逐字节一致，向量测试仅对 `email-default-kept` 按本仓显示漏斗口径覆盖期望。
   - `MFO-02`：`package.json` 的 `@getpaseo/plugin` 由精确 `0.22.3` 升 `0.22.4`，`package-lock.json` 重生成、`node_modules` 对齐 0.22.4；`paseo-plugin.json` 的 `requirements.paseo` 由 `>=0.22.2` 抬至 `>=0.22.4`；`sync-gates --apply --repos paseo-mobile-file-open` 同步门禁母版（`scripts/check-host-compile.mjs`、`scripts/check-docs.mjs`）。OVERVIEW/REQUIREMENTS 现时态 SDK 与底线、`index.client.tsx`/`shared/file-actions.ts` 及 UI 测试夹具的过期版本注释同步到 0.22.4；版本号保持 `0.2.10`，历史条目保留。

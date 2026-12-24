@@ -1,5 +1,5 @@
 /**
- * Dispatch 218-A — MFO carries the 217-M shared redaction master (353 vectors).
+ * Dispatch 218-A — MFO carries the shared redaction master (353 vectors at 217-M; 444 at 220-M).
  * Covers hyphen-suffix, ASCII+IDN domain, RFC 5322 atext and quoted-string local parts
  * through the repo's production display funnel (`sanitizeUiErrorMessage`) and the
  * playback unknown-error fallback.
@@ -60,10 +60,38 @@ test('218-A (217-M master): MFO playback unknown-error fallback uses the same ma
   }
 });
 
-test('218-A: MFO vector fixture carries 353 entries including the 217-M regressions', () => {
+test('218-A: MFO vector fixture carries 444 entries including the 217-M regressions', () => {
   const fixture = JSON.parse(readFileSync(new URL('./path-redaction-vectors.json', import.meta.url), 'utf8'));
-  assert.equal(fixture.vectors.length, 353);
+  assert.equal(fixture.vectors.length, 444);
   for (const id of ['d217-email-hyphen-suffix-please', 'd217-email-idn-ascii-label-cn', 'd217-email-atext-ampersand', 'd217-email-quoted-local-ops']) {
     assert.ok(fixture.vectors.some((v) => v.id === id), `missing 217-M vector ${id}`);
+  }
+});
+
+test('220-M (444 vectors): MFO display and playback funnels mask quoted-@, domain-literal, Chinese-suffix and .mov exactly, keep clip@2x.mov readable', () => {
+  const cases220M = [
+    ['"alice@example.com"@example.org', `操作失败：${MASKED}`],
+    ['user@[192.168.1.1]', `操作失败：${MASKED}`],
+    ['alice@example.网站优化', `操作失败：${MASKED}优化`],
+    ['alice@example.mov', `操作失败：${MASKED}`],
+    ['clip@2x.mov', '操作失败：clip@2x.mov'],
+  ];
+  for (const [raw, expected] of cases220M) {
+    const display = sanitizeUiErrorMessage(raw);
+    assert.equal(display, expected, `220-M sanitizeUiErrorMessage exact output for ${raw}`);
+    assert.equal(sanitizeUiErrorMessage(display), display, `220-M sanitizeUiErrorMessage idempotent for ${raw}`);
+    const playback = playbackErrorMessage(new Error(raw));
+    assert.equal(playback, expected, `220-M playbackErrorMessage exact output for ${raw}`);
+    assert.equal(playbackErrorMessage(playback), playback, `220-M playbackErrorMessage idempotent for ${raw}`);
+  }
+  assert.ok(sanitizeUiErrorMessage('clip@2x.mov').endsWith('clip@2x.mov'));
+  assert.ok(!sanitizeUiErrorMessage('clip@2x.mov').includes(MASKED));
+  for (const raw of ['"alice@example.com"@example.org', 'user@[192.168.1.1]', 'alice@example.网站优化', 'alice@example.mov']) {
+    for (const out of [sanitizeUiErrorMessage(raw), playbackErrorMessage(new Error(raw))]) {
+      for (const fragment of ['alice@', 'example.com', 'example.org', '192.168.1.1', 'example.网站', 'example.mov']) {
+        assert.ok(!out.includes(fragment), `220-M MFO leaked ${fragment} from ${raw}: ${out}`);
+      }
+      assert.ok(out.length <= 300, `220-M MFO bounded output: ${out.length}`);
+    }
   }
 });
