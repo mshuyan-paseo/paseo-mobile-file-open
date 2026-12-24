@@ -37,6 +37,9 @@ function makeFile(init: { path: string; name: string; extension: string; size: n
     urlCalls: 0,
     watchers: new Set(),
     blobUrl: null,
+    revision: 0,
+    urlRevision: null,
+    releasedUrls: [],
     nextReadError: null,
   };
   fixture.files.set(record.path, record);
@@ -57,6 +60,9 @@ function makeFile(init: { path: string; name: string; extension: string; size: n
     },
     url: async () => {
       record.urlCalls += 1;
+      // 224-B / MFO-04: fileUrlCalls records every real file.url() invocation (manual
+      // one-shot fetches and the host useFileUrl hook alike).
+      fixture.fileUrlCalls.push(record.path);
       if (record.deleted) throw new PluginFileDeletedError("The file was deleted on disk.");
       if (record.nextReadError) { const error = record.nextReadError; record.nextReadError = null; throw error; }
       if (heldUrlPaths.has(record.path)) {
@@ -69,7 +75,17 @@ function makeFile(init: { path: string; name: string; extension: string; size: n
       // Web Paseo serves blob: cache URLs (DocumentFrame renders them); native
       // clients serve file:// cache URLs (the iOS share sheet requires them).
       if (fixture.platform !== "web") return `file:///cache/${record.name}`;
+      // 224-B / MFO-04: faithful FileHandle.url() revision semantics — a URL cached for
+      // an older revision is released and replaced by a fresh blob minted from the new bytes.
+      if (record.blobUrl && record.urlRevision !== record.revision) {
+        const stale = record.blobUrl;
+        record.blobUrl = null;
+        record.urlRevision = null;
+        URL.revokeObjectURL(stale);
+        record.releasedUrls.push(stale);
+      }
       if (!record.blobUrl) record.blobUrl = URL.createObjectURL(new Blob([record.bytes as BlobPart], { type: record.mimeType }));
+      record.urlRevision = record.revision;
       return record.blobUrl;
     },
     writeText: async () => {},
@@ -120,7 +136,17 @@ fixture.switchFile = (path: string) => { fixture.currentPath = path; bump(); };
 fixture.setPlatform = (os: "web" | "ios" | "android") => { fixture.platform = os; fixture.platformEmitter.emit(); bump(); };
 fixture.setCompact = (compact: boolean) => { fixture.compact = compact; bump(); };
 fixture.setPaneWidth = (px: number | null) => { fixture.paneWidth = px; bump(); };
-fixture.emitChanged = (path: string) => { for (const watcher of [...fixture.files.get(path)!.watchers]) watcher({ type: "changed" }); };
+fixture.emitChanged = (path: string) => {
+  const record = fixture.files.get(path)!;
+  record.revision += 1;
+  for (const watcher of [...record.watchers]) watcher({ type: "changed" });
+};
+/** 224-B / MFO-04: replace the on-disk bytes (optional) and announce a new revision. */
+fixture.changeFile = (path: string, newBytes?: Uint8Array) => {
+  const record = fixture.files.get(path)!;
+  if (newBytes) record.bytes = newBytes;
+  fixture.emitChanged(path);
+};
 fixture.deleteFile = (path: string) => {
   const record = fixture.files.get(path)!;
   record.deleted = true;

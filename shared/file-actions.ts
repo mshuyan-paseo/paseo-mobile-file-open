@@ -118,7 +118,33 @@ const FS_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   ENOTDIR: '路径中的某一段不是文件夹，无法读取此文件。',
 };
 const FS_GENERIC_MESSAGE = '读取文件失败，请稍后重试或使用其他应用打开。';
-const FS_CODE_RE = /(?:^|[^A-Za-z])(E[A-Z]{2,}|UNKNOWN):/;
+/**
+ * 224-B / MFO-02: only explicit real filesystem errno names (plus the literal
+ * `UNKNOWN` sentinel) classify as filesystem failures. Generic uppercase labels that
+ * merely look like a code (`ERROR:`, `AUDIO_ERROR:`, `EVENT:`, `EXCEPTION:`, ...) are
+ * ordinary unknown errors and keep their reason. The nine codes with dedicated
+ * friendly guidance are the keys of FS_ERROR_MESSAGES; the remaining real libuv/POSIX
+ * filesystem errno names keep the generic Chinese read-failure guidance.
+ */
+const FS_GENERIC_ERRNO_CODES = new Set<string>([
+  ...Object.keys(FS_ERROR_MESSAGES),
+  'EAGAIN', 'EBADF', 'EEXIST', 'EFAULT', 'EFBIG', 'EINTR', 'EINVAL', 'ELOOP',
+  'ENAMETOOLONG', 'ENOMEM', 'ENOSPC', 'ENOTEMPTY', 'ENOSYS', 'EOVERFLOW', 'EPIPE',
+  'ESPIPE', 'EROFS', 'EXDEV', 'EDEADLK', 'ENODEV', 'ENOTSUP', 'EOPNOTSUPP',
+  'ETIMEDOUT', 'ECANCELED', 'EDQUOT', 'ENOATTR',
+]);
+const FS_CODE_CANDIDATE_RE = /(?:^|[^A-Za-z0-9_])([A-Z][A-Z0-9_]*):/g;
+
+/** First token in `raw` that is an explicit filesystem errno or the literal UNKNOWN sentinel. */
+function fsErrorCode(raw: string): string | null {
+  FS_CODE_CANDIDATE_RE.lastIndex = 0;
+  for (;;) {
+    const match = FS_CODE_CANDIDATE_RE.exec(raw);
+    if (!match) return null;
+    const code = match[1]!;
+    if (code === 'UNKNOWN' || FS_GENERIC_ERRNO_CODES.has(code)) return code;
+  }
+}
 
 /**
  * Display-side configuration of the shared private-text authority (dispatch 144-N,
@@ -151,9 +177,8 @@ function hasAbsolutePath(text: string): boolean {
 }
 
 function fsErrorMessage(raw: string): string | null {
-  const match = FS_CODE_RE.exec(raw);
-  if (!match) return null;
-  const code = match[1]!;
+  const code = fsErrorCode(raw);
+  if (code === null) return null;
   return Object.hasOwn(FS_ERROR_MESSAGES, code) ? FS_ERROR_MESSAGES[code]! : FS_GENERIC_MESSAGE;
 }
 
@@ -214,8 +239,13 @@ export function playbackErrorMessage(error: unknown): string {
   // classification — the broad /decode/i match would otherwise misreport a file whose
   // NAME contains "decode" (e.g. `EACCES … open 'E:\music\decode playlist.mp3'`) as a
   // device decode failure.
-  const fsLike = FS_CODE_RE.test(raw) || hasAbsolutePath(raw);
-  if (!fsLike && (name === 'EncodingError' || /decode/i.test(raw))) return '当前设备无法解码此音频，请使用其他应用打开。';
+  // 224-B / MFO-02: the engine's explicit EncodingError wins first; otherwise a real
+  // filesystem errno (or any path-bearing error) must reach the funnel's code
+  // classification, so an EACCES whose FILE NAME contains "decode" is never misreported
+  // as a decode failure. Generic ALL-CAPS labels are not filesystem errors.
+  if (name === 'EncodingError') return '当前设备无法解码此音频，请使用其他应用打开。';
+  const fsLike = fsErrorCode(raw) !== null || hasAbsolutePath(raw);
+  if (!fsLike && /decode/i.test(raw)) return '当前设备无法解码此音频，请使用其他应用打开。';
   if (raw.startsWith('Audio must')) return '音频数据无效，无法试听。';
   return sanitizeUiErrorMessage(raw);
 }

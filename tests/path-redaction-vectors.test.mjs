@@ -49,11 +49,29 @@ const FS_EXPECTED = {
   ENOTDIR: '路径中的某一段不是文件夹，无法读取此文件。',
 };
 const FS_GENERIC = '读取文件失败，请稍后重试或使用其他应用打开。';
-const FS_CODE_RE = /(?:^|[^A-Za-z])(E[A-Z]{2,}|UNKNOWN):/;
+// Mirror of production shared/file-actions.ts after 224-B / MFO-02: only explicit real
+// filesystem errno names plus the literal UNKNOWN sentinel classify as fs failures.
+const FS_GENERIC_ERRNO_CODES = new Set([
+  ...Object.keys(FS_EXPECTED),
+  'EAGAIN', 'EBADF', 'EEXIST', 'EFAULT', 'EFBIG', 'EINTR', 'EINVAL', 'ELOOP',
+  'ENAMETOOLONG', 'ENOMEM', 'ENOSPC', 'ENOTEMPTY', 'ENOSYS', 'EOVERFLOW', 'EPIPE',
+  'ESPIPE', 'EROFS', 'EXDEV', 'EDEADLK', 'ENODEV', 'ENOTSUP', 'EOPNOTSUPP',
+  'ETIMEDOUT', 'ECANCELED', 'EDQUOT', 'ENOATTR',
+]);
+const FS_CODE_CANDIDATE_RE = /(?:^|[^A-Za-z0-9_])([A-Z][A-Z0-9_]*):/g;
+function fsErrorCode(raw) {
+  FS_CODE_CANDIDATE_RE.lastIndex = 0;
+  for (;;) {
+    const match = FS_CODE_CANDIDATE_RE.exec(raw);
+    if (!match) return null;
+    const code = match[1];
+    if (code === 'UNKNOWN' || FS_GENERIC_ERRNO_CODES.has(code)) return code;
+  }
+}
 function fsMapped(raw) {
-  const match = FS_CODE_RE.exec(raw);
-  if (!match) return null;
-  return Object.hasOwn(FS_EXPECTED, match[1]) ? FS_EXPECTED[match[1]] : FS_GENERIC;
+  const code = fsErrorCode(raw);
+  if (code === null) return null;
+  return Object.hasOwn(FS_EXPECTED, code) ? FS_EXPECTED[code] : FS_GENERIC;
 }
 const normalizePlaceholder = (text) => text.replaceAll('[redacted]', '[REDACTED]');
 const sharedWithOptions = (input, options) => redactPrivateText(input, { ...options, maxLength: CAP, truncationMarker: '…' });

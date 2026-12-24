@@ -98,15 +98,22 @@ test("(a) web small PDF (≤20 MB) auto-resolves useFileUrl and renders the fram
   });
 });
 
-test("(b) web large PDF (>20 MB) never resolves useFileUrl until approved, and closes back to the gate", async () => {
+test("(b) web large PDF (>20 MB) never mounts the auto-reloading useFileUrl hook; manual approval is one-shot and closes back to the gate", async () => {
   await withPlatform("web", async () => {
     resetHarness();
-    const { file, emit } = makeFile({ size: 21 * 1024 * 1024, name: "big.pdf", path: "/w/big.pdf" });
+    let oneShotUrlCalls = 0;
+    const { file, emit } = makeFile({
+      size: 21 * 1024 * 1024,
+      name: "big.pdf",
+      path: "/w/big.pdf",
+      url: async () => { oneShotUrlCalls += 1; return "blob:big-pdf"; },
+    });
     harness.files[file.path] = { url: "blob:big-pdf" };
     const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: null } as any));
     assertCleanStructure(renderer.toJSON());
     assertNoNestedPressable(renderer.toJSON());
     assert.equal(urlCallsFor(file.path), 0, "the first render never calls useFileUrl");
+    assert.equal(oneShotUrlCalls, 0, "the gated first render never calls file.url() either");
     assert.equal(renderer.root.findAllByType("DocumentFrame" as any).length, 0);
     assert.equal(renderer.root.findAllByType("Loading" as any).length, 0);
     const texts = textsOf(renderer);
@@ -116,7 +123,10 @@ test("(b) web large PDF (>20 MB) never resolves useFileUrl until approved, and c
     const load = buttons(renderer, "加载 PDF 预览");
     assert.equal(load.length, 1);
     await act(async () => { load[0].props.onPress(); });
-    assert.ok(urlCallsFor(file.path) >= 1, "the explicit approval triggers useFileUrl");
+    // 224-B / MFO-01 contract change: the manual large-PDF approval uses a one-shot
+    // file.url() fetch, NOT the host useFileUrl hook (which auto-reloads on changed).
+    assert.equal(oneShotUrlCalls, 1, "the explicit approval fetches file.url() exactly once");
+    assert.equal(urlCallsFor(file.path), 0, "the manual large-PDF path never mounts the auto-reloading useFileUrl hook");
     assert.equal(renderer.root.findAllByType("DocumentFrame" as any)[0].props.url, "blob:big-pdf");
     assertCleanStructure(renderer.toJSON());
     assertNoNestedPressable(renderer.toJSON());
@@ -128,9 +138,12 @@ test("(b) web large PDF (>20 MB) never resolves useFileUrl until approved, and c
     // A disk change resets the manual approval as well.
     await act(async () => { buttons(renderer, "加载 PDF 预览")[0].props.onPress(); });
     assert.equal(renderer.root.findAllByType("DocumentFrame" as any).length, 1);
+    assert.equal(oneShotUrlCalls, 2, "a fresh approval after closing fetches file.url() once again");
     await act(async () => { emit({ type: "changed" }); });
     assert.equal(renderer.root.findAllByType("DocumentFrame" as any).length, 0, "handleChanged resets the manual approval");
     assert.equal(buttons(renderer, "加载 PDF 预览").length, 1);
+    assert.equal(oneShotUrlCalls, 2, "changed revokes the approval without starting another file.url() call");
+    assert.equal(urlCallsFor(file.path), 0, "the manual path still never used the auto-reloading hook");
     assertCleanStructure(renderer.toJSON());
     await unmountStructure(renderer);
   });

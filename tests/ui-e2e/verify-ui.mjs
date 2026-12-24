@@ -47,7 +47,10 @@ page.on('pageerror', (error) => pageErrors.push(error.stack ?? error.message));
 page.on('console', (msg) => { if (msg.type() === 'error') pageErrors.push(msg.text()); });
 
 let count = 0;
+// Optional targeted red/green evidence runs; empty (the gate default) runs every check.
+const VERIFY_UI_FILTER = process.env.VERIFY_UI_FILTER ?? '';
 async function test(name, fn) {
+  if (VERIFY_UI_FILTER && !name.includes(VERIFY_UI_FILTER)) return;
   await fn();
   count += 1;
   console.log(`PASS ${count}: ${name}`);
@@ -88,7 +91,7 @@ try {
     assert.ok(gate && gate.height >= 52, `gate button pixels: ${JSON.stringify(gate)}`);
   });
 
-  await test('真实点击「加载 PDF 预览」→ useFileUrl 解析一次，iframe 像素高度 ≥ 220', async () => {
+  await test('真实点击「加载 PDF 预览」→ 手动路径一次性 file.url() 解析一次，iframe 像素高度 ≥ 220', async () => {
     await pressButton('加载 PDF 预览');
     await page.waitForSelector('iframe[data-testid="file-open-preview"]');
     const rect = await iframeRect();
@@ -500,6 +503,194 @@ try {
     assert.ok(overflow, 'no horizontal overflow in the bounded narrow panel');
     await pressButton('关闭预览');
     await page.waitForSelector('iframe[data-testid="file-open-preview"]', { state: 'detached' });
+  });
+
+  // 224-B MFO-04: the browser fixture now mirrors the real FileHandle revision
+  // contract: changed bumps the revision, the next file.url() mints a new blob URL
+  // from the new bytes and releases the previous URL.
+  await test('MFO-04 224-B：小 PDF changed 后按新版本生成新 URL、释放旧 URL，自动预览原位刷新', async () => {
+    const refreshedPdf = new TextEncoder().encode(
+      "%PDF-1.4\n% MFO-04 refreshed version marker\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n" +
+      "2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n" +
+      "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>endobj\ntrailer<</Size 4/Root 1 0 R>>\n%%EOF",
+    );
+    await page.evaluate(() => {
+      window.fixture.setPlatform('web');
+      window.fixture.setCompact(false);
+      window.fixture.setPaneWidth(null);
+      window.fixture.files.get('/w/small.pdf').deleted = false;
+      window.fixture.switchFile('/w/small.pdf');
+    });
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    const before = await page.evaluate(() => ({
+      src: document.querySelector('iframe[data-testid="file-open-preview"]')?.getAttribute('src') ?? null,
+      calls: window.fixture.files.get('/w/small.pdf').urlCalls,
+    }));
+    assert.ok(before.src && before.src.startsWith('blob:'), `initial small PDF iframe has a blob URL: ${JSON.stringify(before)}`);
+    await page.evaluate(() => {
+      const original = URL.revokeObjectURL.bind(URL);
+      const spy = { calls: [], restore: null };
+      URL.revokeObjectURL = (url) => { spy.calls.push(url); original(url); };
+      spy.restore = () => { URL.revokeObjectURL = original; };
+      window.__mfo04RevokeSpy = spy;
+    });
+    await page.evaluate((bytes) => {
+      window.fixture.changeFile('/w/small.pdf', new Uint8Array(bytes));
+    }, [...refreshedPdf]);
+    await page.waitForFunction((previous) => {
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      const src = iframe?.getAttribute('src') ?? null;
+      return !!src && src !== previous;
+    }, before.src);
+    const after = await page.evaluate(async (previous) => {
+      const record = window.fixture.files.get('/w/small.pdf');
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      const src = iframe?.getAttribute('src') ?? null;
+      const body = src ? await (await fetch(src)).text() : '';
+      const revoked = [...(window.__mfo04RevokeSpy?.calls ?? [])];
+      window.__mfo04RevokeSpy?.restore?.();
+      window.__mfo04RevokeSpy = null;
+      return {
+        src,
+        body,
+        calls: record.urlCalls,
+        released: [...(record.releasedUrls ?? [])],
+        revoked,
+      };
+    }, before.src);
+    assert.ok(after.src && after.src !== before.src, `changed must mint a new object URL: ${JSON.stringify({ before, after })}`);
+    assert.ok(after.body.includes('MFO-04 refreshed version marker'), 'the new iframe blob serves the new file version bytes');
+    assert.ok(after.released.includes(before.src), `the previous blob URL was released: ${JSON.stringify(after)}`);
+    assert.ok(after.revoked.includes(before.src), `URL.revokeObjectURL was really called for the previous URL: ${JSON.stringify(after)}`);
+    assert.ok(after.calls > before.calls, 'the host useFileUrl reloaded through file.url() for the new revision');
+    await page.evaluate(() => { window.fixture.switchFile('/w/song.mp3'); });
+    await page.waitForSelector('[role="button"][aria-label="在 Paseo 内试听"]');
+  });
+
+  // 224-B MFO-03: native preview URL must be bound to its producing file handle; the
+  // very first animation frame after retargeting to another file must not show the old
+  // preview's controls or content.
+  await test('MFO-03 224-B：原生预览 retarget 到新文件首帧不显示旧关闭/分享控件或旧预览', async () => {
+    await page.evaluate(() => {
+      window.fixture.setPlatform('ios');
+      window.fixture.setCompact(false);
+      window.fixture.setPaneWidth(null);
+      window.fixture.files.get('/w/big.pdf').deleted = false;
+      window.fixture.switchFile('/w/big.pdf');
+    });
+    await page.waitForSelector('[role="button"][aria-label="在 Paseo 内预览"]');
+    await pressButton('在 Paseo 内预览');
+    await page.waitForSelector('[role="button"][aria-label="关闭预览"]');
+    assert.ok(await bodyHas('使用其他应用打开'), 'native preview is showing its old close/share controls before the switch');
+    const frames = await page.evaluate(async () => {
+      const root = document.getElementById('root');
+      const snap = () => ({
+        buttons: [...root.querySelectorAll('[role="button"]')].map((node) => node.getAttribute('aria-label')),
+        text: root.textContent ?? '',
+        iframes: root.querySelectorAll('iframe').length,
+      });
+      const samples = [];
+      window.fixture.switchFile('/w/song.mp3');
+      await new Promise((resolve) => requestAnimationFrame(() => {
+        samples.push({ phase: 'raf1', ...snap() });
+        requestAnimationFrame(() => {
+          samples.push({ phase: 'raf2', ...snap() });
+          resolve(null);
+        });
+      }));
+      return samples;
+    });
+    for (const frame of frames) {
+      assert.ok(frame.text.includes('song.mp3'), `${frame.phase}: new file name is shown: ${JSON.stringify(frame)}`);
+      assert.ok(!frame.buttons.includes('关闭预览'), `${frame.phase}: the previous preview's close control must never appear for the new file: ${JSON.stringify(frame)}`);
+      assert.ok(
+        frame.buttons.includes('在 Paseo 内试听') || frame.buttons.includes('使用其他应用打开'),
+        `${frame.phase}: the new file renders its own native actions: ${JSON.stringify(frame)}`,
+      );
+      assert.equal(frame.iframes, 0, `${frame.phase}: no preview frame is attributed to the new audio file`);
+    }
+    await page.evaluate(() => {
+      window.fixture.setPlatform('web');
+      window.fixture.switchFile('/w/song.mp3');
+    });
+    await page.waitForSelector('[role="button"][aria-label="在 Paseo 内试听"]');
+  });
+
+  // 224-B MFO-01: a manually approved >20 MB PDF fetches its URL one-shot (never via the
+  // auto-reloading useFileUrl hook); changed revokes approval with ZERO new file.url()
+  // calls, and a late in-flight result is discarded.
+  await test('MFO-01 224-B：手动批准大 PDF 不用自动重读 hook，changed 撤销批准且全程零新增 file.url()', async () => {
+    await page.evaluate(() => {
+      window.fixture.setPlatform('web');
+      window.fixture.setCompact(false);
+      window.fixture.setPaneWidth(null);
+      const record = window.fixture.files.get('/w/big.pdf');
+      record.deleted = false;
+      record.urlCalls = 0;
+      window.fixture.releaseHeldUrl('/w/big.pdf');
+      window.fixture.resetUrlCalls();
+      window.fixture.switchFile('/w/big.pdf');
+    });
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    assert.equal(await page.evaluate(() => window.fixture.files.get('/w/big.pdf').urlCalls), 0, 'the unapproved gate calls file.url() zero times');
+    await pressButton('加载 PDF 预览');
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    const approved = await page.evaluate(() => ({
+      urlCalls: window.fixture.files.get('/w/big.pdf').urlCalls,
+      hookCalls: window.fixture.useFileUrlHookCalls.filter((path) => path === '/w/big.pdf').length,
+      fileUrlCalls: [...window.fixture.fileUrlCalls],
+    }));
+    assert.equal(approved.urlCalls, 1, `manual approval fetches the whole file exactly once: ${JSON.stringify(approved)}`);
+    assert.deepEqual(approved.fileUrlCalls, ['/w/big.pdf'], 'exactly one real file.url() call for the approval');
+    await page.evaluate(() => {
+      window.fixture.files.get('/w/big.pdf').urlCalls = 0;
+      window.fixture.resetUrlCalls();
+      window.fixture.emitChanged('/w/big.pdf');
+    });
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]', { state: 'detached' });
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    await page.waitForTimeout(150);
+    const afterChanged = await page.evaluate(() => ({
+      urlCalls: window.fixture.files.get('/w/big.pdf').urlCalls,
+      fileUrlCalls: [...window.fixture.fileUrlCalls],
+      hookCalls: window.fixture.useFileUrlHookCalls.filter((path) => path === '/w/big.pdf').length,
+      iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+    }));
+    assert.equal(afterChanged.urlCalls, 0, `changed must not start any new file.url() after revoking approval: ${JSON.stringify(afterChanged)}`);
+    assert.deepEqual(afterChanged.fileUrlCalls, [], `no new file.url() call after changed: ${JSON.stringify(afterChanged)}`);
+    assert.equal(approved.hookCalls, 0, 'the manual large-PDF path never mounts the auto-reloading useFileUrl hook');
+    assert.equal(afterChanged.hookCalls, 0, 'no auto-reloading hook watcher exists on the manual path');
+    assert.equal(afterChanged.iframes, 0, 'the preview is retired back to the gate');
+  });
+
+  await test('MFO-01 224-B：手动批准大 PDF 的 URL 迟到结果在 changed 撤权后被丢弃，不重新显示旧内容', async () => {
+    await page.evaluate(() => {
+      const record = window.fixture.files.get('/w/big.pdf');
+      record.deleted = false;
+      record.urlCalls = 0;
+      window.fixture.resetUrlCalls();
+      window.fixture.holdNextUrl('/w/big.pdf');
+      window.fixture.switchFile('/w/big.pdf');
+    });
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    await pressButton('加载 PDF 预览');
+    await page.waitForFunction(() => window.fixture.files.get('/w/big.pdf').urlCalls === 1);
+    assert.equal(await page.locator('iframe[data-testid="file-open-preview"]').count(), 0, 'the held URL has not arrived yet');
+    // Revoke the approval while file.url() is still in flight, then let the late value arrive.
+    await page.evaluate(() => window.fixture.emitChanged('/w/big.pdf'));
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    await page.evaluate(() => window.fixture.releaseHeldUrl('/w/big.pdf'));
+    await page.waitForTimeout(200);
+    const late = await page.evaluate(() => ({
+      urlCalls: window.fixture.files.get('/w/big.pdf').urlCalls,
+      iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+      gate: document.querySelectorAll('[role="button"][aria-label="加载 PDF 预览"]').length,
+      text: document.getElementById('root').textContent ?? '',
+    }));
+    assert.equal(late.iframes, 0, `a late URL after revocation must be discarded: ${JSON.stringify(late)}`);
+    assert.equal(late.gate, 1, 'the panel stays at the manual-approval gate');
+    assert.equal(late.urlCalls, 1, `the late result must not trigger another file.url() call: ${JSON.stringify(late)}`);
+    assert.ok(!late.text.includes('关闭预览'), 'no stale preview controls appear');
   });
 
   await test('全程零页面错误', async () => {

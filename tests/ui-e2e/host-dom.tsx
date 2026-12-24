@@ -54,6 +54,12 @@ export type FileRecord = {
   urlCalls: number;
   watchers: Set<(event: { type: "changed" | "deleted" }) => void>;
   blobUrl: string | null;
+  /** 224-B / MFO-04: on-disk revision bumped by changed/changeFile, mirroring FileHandle.notifyVersion. */
+  revision: number;
+  /** Revision for which the current cached blob URL was minted. */
+  urlRevision: number | null;
+  /** Previous blob URLs released when a newer revision produced a new URL. */
+  releasedUrls: string[];
   /** One-shot host read failure (MFO-R46-01): the real host throws a fixed English string. */
   nextReadError: Error | null;
 };
@@ -188,7 +194,6 @@ export function useFileUrl(file: any) {
       const current = ++generation;
       let next: any;
       try {
-        fixture.fileUrlCalls.push(file.path);
         next = { status: "ready", url: await file.url() };
       } catch (error) {
         next = { status: "error", error };

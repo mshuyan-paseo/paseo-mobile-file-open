@@ -1,7 +1,7 @@
 # 文件打开与试听 — 原始需求档案
 
 - 插件 ID：`paseo-mobile-file-open`
-- 最后更新：`2026-12-24`（派单 220-A 阶段二：经 `sync-gates --apply --repos paseo-mobile-file-open` 同步 220-M 共享脱敏母版（SHA-256 `f165b1e5…`，444 条向量）；既有脱敏测试 `tests/fix218a-redaction.test.mjs` 补 220-M 回归经显示漏斗 `sanitizeUiErrorMessage` 与试听兜底 `playbackErrorMessage` 覆盖引号内含 @、域字面量、`alice@example.网站优化` 保留“优化”、`alice@example.mov` 整封、`clip@2x.mov` 原样，断言精确输出与幂等；旧 217-M 副本先红后同步转绿；当前向量计数与标题更新 444；全套门禁通过并推 `origin dev`；版本保持 `0.2.10`。前次 218-A：217-M 同步与 MFO-Z2-01/02/03 收敛根治；215-A：213-M 同步）
+- 最后更新：`2026-12-24`（派单 224-B 阶段一+阶段二（阶段二仅推 `origin dev`，版本保持 `0.2.10`）：阶段二精准同步 224-M 定稿母版（SHA-256 `615c3d…`）与 475 条共享向量，MFO 展示/试听漏斗逐条通过，夹具计数断言 444→475 并追加代表性 d224 向量，全套门禁与全量测试通过；阶段一：MFO-01 手动批准大 PDF 改用一次 URL 获取，不挂自动重读 `useFileUrl`，`changed` 同步撤销批准令牌并全程零新增 `file.url()`，迟到结果丢弃；MFO-02 文件系统错误只认显式 errno 白名单与 `UNKNOWN`，`EncodingError` 优先解码判断并保留路径含 decode 的 EACCES 回归；MFO-03 原生预览 URL 绑定所属文件句柄，切换文件首帧不显示旧控件/内容；MFO-04 浏览器夹具 changed 按新 revision 生成新 URL 并释放旧 URL，补小 PDF 原位刷新正向断言。脚本/UI 结构与真实浏览器回归先红后绿。前次 220-A 阶段二：经 `sync-gates --apply --repos paseo-mobile-file-open` 同步 220-M 共享脱敏母版（SHA-256 `f165b1e5…`，444 条向量）；既有脱敏测试 `tests/fix218a-redaction.test.mjs` 补 220-M 回归经显示漏斗 `sanitizeUiErrorMessage` 与试听兜底 `playbackErrorMessage` 覆盖引号内含 @、域字面量、`alice@example.网站优化` 保留“优化”、`alice@example.mov` 整封、`clip@2x.mov` 原样，断言精确输出与幂等；旧 217-M 副本先红后同步转绿；当前向量计数与标题更新 444；全套门禁通过并推 `origin dev`；版本保持 `0.2.10`。前次 218-A：217-M 同步与 MFO-Z2-01/02/03 收敛根治；215-A：213-M 同步）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
 ## 需求条目
@@ -78,7 +78,7 @@
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/file-actions.test.mjs` :: `the web PDF auto-preview limit is 20 MB`
-  - `tests/ui-structure/file-panel.structure.test.tsx` :: `web large PDF (>20 MB) never resolves useFileUrl until approved`
+  - `tests/ui-structure/file-panel.structure.test.tsx` :: `web large PDF (>20 MB) never mounts the auto-reloading useFileUrl hook; manual approval is one-shot and closes back to the gate`
   - `tests/ui-structure/file-panel.structure.test.tsx` :: `switching to another large file resets the manual approval`
   - `tests/ui-e2e/verify-ui.mjs` :: `桌面宽屏：20MB+1B PDF 首屏零 useFileUrl`
   - `tests/ui-e2e/verify-ui.mjs` :: `真实点击「加载 PDF 预览」`
@@ -146,7 +146,7 @@
 - 自动化验证：
   - `tests/fix218a-redaction.test.mjs` :: `218-A (217-M master): MFO display funnel masks hyphen/IDN/atext/quoted emails whole`
   - `tests/fix218a-redaction.test.mjs` :: `218-A (217-M master): MFO playback unknown-error fallback uses the same master and keeps assets/semver readable`
-  - `tests/fix218a-redaction.test.mjs` :: `218-A: MFO vector fixture carries 444 entries including the 217-M regressions`
+  - `tests/fix218a-redaction.test.mjs` :: `218-A/224-M: MFO vector fixture carries 475 entries including the 217-M and 224-M regressions`
   - `tests/panel-operations.test.mjs` :: `MFO-Z2-01 (218-A): a disk change arriving before React commits a just-finished preview still retires it (queued previewUrl is never left on screen)`
   - `tests/panel-operations.test.mjs` :: `MFO-Z2-01 (218-A): a disk change that races an in-flight preview before its URL resolves still cancels the queued frame`
   - `tests/ui-e2e/verify-ui.mjs` :: `MFO-Z2-03 218-A：切换文件首帧即官方 loading，不残留上一文件预览；URL 到达后显示新文件`
@@ -164,7 +164,29 @@
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/fix218a-redaction.test.mjs` :: `220-M (444 vectors): MFO display and playback funnels mask quoted-@, domain-literal, Chinese-suffix and .mov exactly, keep clip@2x.mov readable`
-  - `tests/fix218a-redaction.test.mjs` :: `218-A: MFO vector fixture carries 444 entries including the 217-M regressions`
+  - `tests/fix218a-redaction.test.mjs` :: `218-A/224-M: MFO vector fixture carries 475 entries including the 217-M and 224-M regressions`
+
+### REQ-08：派单 224-B 阶段一+阶段二 大 PDF 手动预览一次性 URL、文件系统错误白名单、原生预览归属、夹具保真与 224-M 母版同步
+- 状态：`active`
+- 来源：用户原始指令（2026-12-24 派单 224-B 阶段一/阶段二，依据 `artifacts/self-check-204/final-zero-224-z2.md` MFO-01/02/03/04、224-M 定稿母版与 `fix-224b` 红绿证据）。**未发版**：阶段二仅提交并推送 `origin dev`，不改 main/tag/版本号（保持 `0.2.10`），不安装或重载插件。
+- 原始需求：网页端手动批准的大 PDF（>20 MB）只应在批准时读取一次，不能挂载会在磁盘 `changed` 时自动重读的宿主 `useFileUrl`；`changed` 必须撤销批准并全程零次新增 `file.url()`，迟到的 URL 成功/失败结果一律丢弃，≤20 MB 自动刷新行为不变。文件系统错误分类只能识别明确 errno 白名单与 `UNKNOWN`，普通全大写标签（`ERROR:`/`AUDIO_ERROR:`/`EVENT:` 等）保留原因；解码错误优先按 `EncodingError` 判断，同时保留路径名含 decode 的 EACCES 仍映射为读取失败。原生预览 URL 必须绑定产生它的文件句柄，宿主 retarget 到另一文件的首帧不得显示旧预览控件或旧内容。浏览器夹具在 `changed` 后按新 revision 生成新 URL 并释放旧 URL，补小 PDF 自动预览原位刷新的正向断言。
+- 验收场景与真实宿主契约：
+  1. **MFO-01**：`client/file-panel.tsx` 将网页 PDF 分为两条路径：`autoLoad`（≤20 MB）继续使用宿主 `useFileUrl` 自动刷新；`!autoLoad` 手动批准渲染新增 `ManualWebPdfPreview`，只在挂载 effect 中调用一次 `file.url()`，不调用 `useFileUrl`、不注册 `file.watch`。父 `FilePanel` 的 `pdfApproval` 携带 `{revoked:boolean}` 令牌；磁盘 `changed`/`deleted`、切换文件、点击「关闭预览」与卸载时 `revokePdfApproval()` 同步置令牌 `revoked=true` 并清状态，手动子组件卸载后 `active=false`；迟到 URL 成功/失败在 `setState` 前检查 `active && !approval.revoked` 丢弃。真实浏览器：批准后 `record.urlCalls===1`、`useFileUrlHookCalls===0`、`fileUrlCalls===['/w/big.pdf']`；重置计数后 `emitChanged('/w/big.pdf')` → 预览收起回门限、`record.urlCalls===0`、`fileUrlCalls===[]`、iframe 0；在途 URL 被 `holdNextUrl` 挂起时 `changed` 撤权后释放，仍无 iframe/无关闭控件、`urlCalls` 保持 1、面板停在门限。
+  2. **MFO-02**：`shared/file-actions.ts` 删除宽泛 `E[A-Z]{2,}` 正则，改为 `fsErrorCode(raw)` 在文本中寻找显式文档化的真实文件系统 errno 白名单（`FS_ERROR_MESSAGES` 9 项有专门中文映射：EACCES/EPERM/EBUSY/ENOENT/EMFILE/ENFILE/EIO/EISDIR/ENOTDIR；其余真实 libuv/POSIX fs errno 如 ELOOP/ENOSPC 等保留通用读取失败中文）或字面 `UNKNOWN`，`AUDIO_ERROR:` 等下划线后的子串不再被当 code；`ERROR:`/`AUDIO_ERROR:`/`EVENT:`/`EXCEPTION:`/非真实 `EZZZ:` 经 `sanitizeUiErrorMessage` 归为 `操作失败：…` 保留原因、路径仍脱敏，`UNKNOWN:` 仍通用中文。`playbackErrorMessage` 先 `if (name==='EncodingError')` 返回解码提示，再以 `fsErrorCode(raw)!==null || hasAbsolutePath(raw)` 防 `/decode/i` 抢占；`EACCES … open '…\\decode playlist.mp3'`/`EBUSY … decode.mp3` 仍映射读取失败；普通 Error 的 `ERROR: Failed to decode audio stream`/`AUDIO_ERROR: …`/`EVENT: unable to decode frame` 走解码提示，非解码标签保留原因。
+  3. **MFO-03**：`client/panel-operations.ts` `PanelState` 新增 `previewOwner: PluginFile | null`（`EMPTY_PANEL_STATE` 为 null），`run('preview')` 成功写 `{previewUrl, previewOwner:file}`，`dropPreview`/`handleChanged` 退役/`handleDeleted`/`reset` 同步清空 `previewOwner`；`client/file-panel.tsx` 计算 `ownedPreviewUrl = previewOwner === file ? previewUrl : null` 仅据此进入原生预览分支并传 `DocumentFrame url={ownedPreviewUrl}`，retarget 首帧不会使用旧文件句柄产生的 URL/控件。真实浏览器 iOS 模拟：先打开 `big.pdf` 原生预览出现「关闭预览」/「使用其他应用打开」，`switchFile('/w/song.mp3')` 后首个 rAF 与第二帧都只显示 `song.mp3` 的原生操作（「在 Paseo 内试听」/「使用其他应用打开」），不含旧「关闭预览」且无旧预览 iframe。
+  4. **MFO-04**：`tests/ui-e2e/host-dom.tsx` `FileRecord` 增 `revision/urlRevision/releasedUrls`；`fixture.tsx` 所有真实 `file.url()` 入口计数入 `fixture.fileUrlCalls`（`host-dom` 的 `useFileUrl` 不再重复 push），`emitChanged` 递增 `record.revision`，`changeFile(path,newBytes?)` 可替换字节再发变更；`file.url()` 在 web 下发现缓存 `blobUrl` 的 `urlRevision !== revision` 时先 `URL.revokeObjectURL(old)` 并记录 `releasedUrls`，再用新字节新建 `Blob`/对象 URL（修订一致时复用缓存，行为兼容既有断言）。真实浏览器：小 PDF 自动预览后 `changeFile` 新版本，iframe `src` 改为新 blob，新 blob 文本含刷新标记，`URL.revokeObjectURL` 间谍与 `releasedUrls` 都记录旧 URL，`urlCalls` 增长；现有 `verify:ui` 24 项与 UI 结构契约按新手工路径更新并保留全部安全断言。
+  5. **阶段二 224-M 精准同步**：仅经 `node scripts/sync-gates.mjs --apply --repos archived-session-cleanup,ctrl-click-explorer,paseo-mobile-file-open` 精准同步 224-M 定稿母版 `shared/private-text-redaction.ts`（SHA-256 `615c3d…`）与 475 条共享向量（`tests/path-redaction-vectors.json`，SHA-256 `728c35…`，较 220-M 新增 31 条 `d224-*` 混合文字 IDN/punycode、版本前缀域名、com1 类末标签整封遮蔽与非邮箱预发布版本保留向量）；生产代码零改动。既有 `tests/path-redaction-vectors.test.mjs` 展示/试听漏斗覆盖 `redactEmails:true` 与 `[邮箱已隐藏]` 占位、`email-default-kept` 按本仓始终遮蔽口径覆盖，475 条（新旧全部）逐条透明通过，未出现正常业务文本被误遮蔽；唯一旧断言漂移为 `tests/fix218a-redaction.test.mjs` 夹具计数硬编码 444（旧断言红：475 !== 444），核实为 224-M 向量从 444 增至 475 的明示契约更新，标题改为 `218-A/224-M: MFO vector fixture carries 475 entries including the 217-M and 224-M regressions` 并断言 475 且包含代表性 `d224-*` 向量；`220-M (444 vectors)` 行为用例标题保持且全部保持绿，历史文档记录保留。
+- 验证级别：`auto`
+- 自动化验证：
+  - `tests/fix224b-mfo.test.mjs` :: `MFO-02 224-B: generic ALL-CAPS labels (ERROR:, AUDIO_ERROR:, EVENT:) are not filesystem errno and keep their reason`
+  - `tests/fix224b-mfo.test.mjs` :: `MFO-02 224-B: EncodingError wins for decode failures even when the message starts with a label that looks like a code`
+  - `tests/fix224b-mfo.test.mjs` :: `MFO-03 224-B: the native preview URL is owned by the exact file handle that produced it`
+  - `tests/ui-e2e/verify-ui.mjs` :: `MFO-04 224-B：小 PDF changed 后按新版本生成新 URL、释放旧 URL，自动预览原位刷新`
+  - `tests/ui-e2e/verify-ui.mjs` :: `MFO-03 224-B：原生预览 retarget 到新文件首帧不显示旧关闭/分享控件或旧预览`
+  - `tests/ui-e2e/verify-ui.mjs` :: `MFO-01 224-B：手动批准大 PDF 不用自动重读 hook，changed 撤销批准且全程零新增 file.url()`
+  - `tests/ui-e2e/verify-ui.mjs` :: `MFO-01 224-B：手动批准大 PDF 的 URL 迟到结果在 changed 撤权后被丢弃，不重新显示旧内容`
+  - `tests/ui-structure/file-panel.structure.test.tsx` :: `web large PDF (>20 MB) never mounts the auto-reloading useFileUrl hook; manual approval is one-shot and closes back to the gate`
+  - `tests/fix218a-redaction.test.mjs` :: `218-A/224-M: MFO vector fixture carries 475 entries including the 217-M and 224-M regressions`
 
 ## 非目标与显式取舍
 
@@ -175,6 +197,8 @@
 
 ## 需求变更记录
 
+- `2026-12-24`（派单 224-B 阶段二，基线 dev `a9d2a0b` + 阶段一未提交改动 / v0.2.10，仅推 `origin dev`，不发版、不改版本号/main/tag）：经精准 `sync-gates.mjs --apply --repos archived-session-cleanup,ctrl-click-explorer,paseo-mobile-file-open` 同步 224-M 定稿母版 `shared/private-text-redaction.ts`（SHA-256 `615c3d…`）与 `tests/path-redaction-vectors.json`（SHA-256 `728c35…`，475 条，新增 31 条 `d224-*`）；生产代码零改动，MFO 展示/试听漏斗对 475 条共享向量逐条通过，确认混合文字 IDN/punycode/版本前缀/com1 类末标签整封遮蔽收紧符合母版契约且非邮箱预发布版本等正常业务文本未被误伤；唯一旧测试漂移 `fix218a-redaction.test.mjs` 夹具计数 444→475，更新标题/计数并追加代表性 `d224-*` ID 断言，其他 220-M/218-B/215-B 断言零修改全绿；同步更新本文件 REQ-08/绑定/变更记录、顶栏摘要与 `OVERVIEW.md` Unreleased；证据 `artifacts/self-check-204/fix-224b/paseo-mobile-file-open/stage2-*.log`（不入 Git）。
+- `2026-12-24`（派单 224-B 阶段一，基线 dev `a9d2a0b` / v0.2.10，仅改工作树，不提交/不推送/不发版/不改版本号）：**MFO-01（先红后绿）** `client/file-panel.tsx` 手动批准大 PDF 改 `ManualWebPdfPreview` 一次性 `file.url()` 并引入可同步撤销的批准令牌，`changed` 撤权丢弃迟到结果；旧代码真实浏览器红（changed 后 `urlCalls:1` 新增整文件读取，批准挂载 useFileUrl hook）→ 修后两条新浏览器用例绿、`verify:ui` 28/28。**MFO-02（先红后绿）** `shared/file-actions.ts` `FS_CODE_RE` 替换为显式 errno 白名单 + `UNKNOWN` 扫描，`playbackErrorMessage` 先判 `EncodingError`；旧代码 2 条单测红（ERROR:/AUDIO_ERROR: 被误归通用读取失败、EncodingError 被覆盖）→ 修后绿，既有 ELOOP/ENOSPC/UNKNOWN 与 decode 路径 EACCES 回归保留。**MFO-03（先红后绿）** `PanelState` 增 `previewOwner`，`run('preview')` 绑定产生 URL 的句柄，`file-panel.tsx` 仅当 owner===当前 file 才渲染原生预览；旧代码面板单测红（owner undefined）、真实浏览器 iOS 模拟首帧 raf1 红（`["关闭预览","使用其他应用打开"]` 配新文件名）→ 修后绿。**MFO-04（先红后夹具改动转绿）** 浏览器夹具增 revision/urlRevision/releasedUrls 与 `changeFile`，`changed` 后新 revision `file.url()` 释放旧对象 URL 并生成新 blob；旧夹具红（`changeFile is not a function`）→ 修后小 PDF 正向刷新用例绿。既有 node 单测 975/975、UI 结构 9/9、真实浏览器 28/28；UI 结构原“批准触发 useFileUrl”断言按新契约改为“批准触发一次 file.url() 且从不挂 useFileUrl hook”，安全断言保留。证据 `artifacts/self-check-204/fix-224b/paseo-mobile-file-open/`（不入 Git）。
 - `2026-12-24`（派单 220-A 阶段二，基线 dev `cff7793` / v0.2.10，仅推 `origin dev`、不发版、不改版本号）：经 `sync-gates --apply --repos paseo-mobile-file-open` 同步 220-M 共享母版 `shared/private-text-redaction.ts`（SHA-256 `f165b1e5…`）与 `tests/path-redaction-vectors.json`（SHA-256 `a711ddcb…`，444 条）；`tests/fix218a-redaction.test.mjs` 补 220-M 组经 `sanitizeUiErrorMessage`/`playbackErrorMessage` 精确断言五类输入并幂等，旧 217-M 副本先红后同步转绿；当前夹具计数/标题更新 444（历史 218-A 的 353 与 215-A 的 292 记录保留）。新增 REQ-07 与绑定、`OVERVIEW.md` Unreleased 同步；证据 `artifacts/self-check-204/fix-220a/stage2/`（不入 Git）。
 
 

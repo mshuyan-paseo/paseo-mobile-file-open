@@ -10,6 +10,13 @@ export type PanelState = {
   error: string;
   message: string;
   previewUrl: string | null;
+  /**
+   * 224-B / MFO-03: the exact file handle that produced `previewUrl`. The panel renders
+   * the native preview only while this still matches the file it currently shows, so a
+   * host retarget never displays the previous file's controls/content even for its first
+   * frame (the reset effect runs only after that frame).
+   */
+  previewOwner: PluginFile | null;
 };
 const OPERATIONS: readonly Operation[] = ['share', 'audio', 'preview'];
 export const FILE_DELETED_MESSAGE = '文件已被删除或移动。';
@@ -32,6 +39,7 @@ export const EMPTY_PANEL_STATE: PanelState = {
   error: '',
   message: '',
   previewUrl: null,
+  previewOwner: null,
 };
 
 /**
@@ -95,7 +103,7 @@ export function createPanelOperations(
   function dropPreview(): void {
     serials.preview++;
     activeOps.delete('preview');
-    write({ previewUrl: null, busy: busyState() });
+    write({ previewUrl: null, previewOwner: null, busy: busyState() });
   }
   /**
    * The file changed on disk: retire a stale preview, clear a leftover deletion
@@ -116,7 +124,7 @@ export function createPanelOperations(
     // Explicitly write previewUrl:null (never merely omit it) when retiring, so a queued
     // `{previewUrl:url}` patch committed later in the same batch cannot leave the old frame on screen.
     write({
-      ...(retirePreview ? { previewUrl: null } : {}),
+      ...(retirePreview ? { previewUrl: null, previewOwner: null } : {}),
       busy: busyState(),
       deleted: false,
       error: '',
@@ -129,7 +137,7 @@ export function createPanelOperations(
    */
   function handleDeleted(): void {
     supersedeAll();
-    write({ previewUrl: null, busy: busyState(), deleted: true, error: '', message: FILE_DELETED_MESSAGE });
+    write({ previewUrl: null, previewOwner: null, busy: busyState(), deleted: true, error: '', message: FILE_DELETED_MESSAGE });
   }
   /** Unmount: results of running operations are no longer shown. */
   function invalidate(): void { supersedeAll(); }
@@ -151,7 +159,7 @@ export function createPanelOperations(
     try {
       if (kind === 'preview') {
         const url = await previewLocalFile(file);
-        if (active()) write({ previewUrl: url });
+        if (active()) write({ previewUrl: url, previewOwner: file });
       } else if (kind === 'share') {
         if (!current.share) throw new Error('当前客户端未提供系统分享入口，请更新 Paseo 后重试。');
         const share = current.share;

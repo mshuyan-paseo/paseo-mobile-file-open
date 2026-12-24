@@ -41,17 +41,71 @@ function WebPdfPreview({ file, theme, onDeleted }: { file: PluginFile; theme: Pl
   return <DocumentFrame url={state.url} testID="file-open-preview" />;
 }
 
+type ManualUrlState = { status: 'loading' } | { status: 'ready'; url: string } | { status: 'error'; error: unknown };
+
+/**
+ * 224-B / MFO-01: the manually approved (>20 MB) PDF path. It deliberately does NOT use
+ * the host `useFileUrl` hook: that hook owns its own `file.watch` listener and reloads the
+ * whole file on `changed` synchronously during the event, before React can commit the
+ * parent's approval revocation. Here the URL is fetched once for one approval token and no
+ * watcher is registered; the parent FilePanel watcher revokes the token synchronously and
+ * unmounts this component, and any late resolution/rejection is discarded.
+ */
+function ManualWebPdfPreview({
+  file,
+  approval,
+  theme,
+  onDeleted,
+}: {
+  file: PluginFile;
+  approval: { revoked: boolean };
+  theme: PluginFilePanelProps['theme'];
+  onDeleted(): void;
+}) {
+  const [state, setState] = useState<ManualUrlState>({ status: 'loading' });
+  useEffect(() => {
+    let active = true;
+    setState({ status: 'loading' });
+    void (async () => {
+      try {
+        const url = await file.url();
+        if (!active || approval.revoked) return;
+        setState({ status: 'ready', url });
+      } catch (error) {
+        if (!active || approval.revoked) return;
+        setState({ status: 'error', error });
+      }
+    })();
+    return () => { active = false; };
+  }, [file, approval]);
+  const deleted = state.status === 'error' && state.error instanceof PluginFileDeletedError;
+  useEffect(() => {
+    if (deleted) onDeleted();
+  }, [deleted, onDeleted]);
+  if (state.status === 'loading') return <Loading />;
+  if (state.status === 'error') {
+    if (deleted) return null;
+    return <Text accessibilityRole="alert" selectable style={{ color: theme.colors.statusDanger, fontSize: fontSizeOf(theme, 'sm', 14), padding: 12 }}>{sanitizeUiErrorMessage(state.error)}</Text>;
+  }
+  return <DocumentFrame url={state.url} testID="file-open-preview" />;
+}
+
 export function FilePanel({file,theme,layout,playAudio}:Props){
   const [state,setState]=useState<PanelState>(EMPTY_PANEL_STATE);
-  // Manual approval for a web PDF above the auto-preview limit, keyed to the
-  // exact file handle: retargeting the panel to another file can never inherit
-  // it, not even for one render. Disk changes and deletions clear it as well.
-  const [pdfApproval,setPdfApproval]=useState<{file:PluginFile;approved:boolean}|null>(null);
+  // Manual approval for a web PDF above the auto-preview limit, keyed to the exact file
+  // handle and carrying a revocable token (224-B / MFO-01): retargeting the panel to
+  // another file can never inherit it, and a disk change/deletion revokes the token
+  // synchronously so an in-flight one-shot URL result is discarded.
+  const [pdfApproval,setPdfApproval]=useState<{file:PluginFile;token:{revoked:boolean}}|null>(null);
+  const pdfApprovalRef=useRef<{file:PluginFile;token:{revoked:boolean}}|null>(null);
   // Deleted flag keyed to the exact file handle so retargeting never inherits it.
   const [deletedFile,setDeletedFile]=useState<PluginFile|null>(null);
-  const webPdfApproved=pdfApproval?.file===file&&pdfApproval.approved;
+  const webPdfApproved=pdfApproval?.file===file&&!pdfApproval.token.revoked;
   const isDeleted=deletedFile===file||state.deleted;
-  const {busy,error,message,previewUrl}=state;
+  const {busy,error,message,previewUrl,previewOwner}=state;
+  // 224-B / MFO-03: a native preview URL belongs only to the file handle that produced
+  // it; on retarget the very first render already ignores the previous file's URL/controls.
+  const ownedPreviewUrl=previewOwner===file?previewUrl:null;
   // Latest state for the operations, which run outside React's render.
   const view=useRef({current:state,set:(patch:Partial<PanelState>)=>setState(previous=>({...previous,...patch}))}); view.current.current=state;
   const mime=audioMime(file.extension);
@@ -71,20 +125,31 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
   const operations=useRef<ReturnType<typeof createPanelOperations>|null>(null);
   if(!operations.current)operations.current=createPanelOperations(view.current,()=>latestDeps.current);
   const {run,reset,dropPreview,handleChanged,handleDeleted,invalidate}=operations.current;
-  const markDeleted=()=>{setPdfApproval(null);setDeletedFile(file);handleDeleted();};
+  const revokePdfApproval=()=>{
+    const current=pdfApprovalRef.current;
+    if(current)current.token.revoked=true;
+    pdfApprovalRef.current=null;
+    setPdfApproval(null);
+  };
+  const approvePdf=()=>{
+    const next={file,token:{revoked:false}};
+    pdfApprovalRef.current=next;
+    setPdfApproval(next);
+  };
+  const markDeleted=()=>{revokePdfApproval();setDeletedFile(file);handleDeleted();};
   useEffect(()=>{
     reset();
-    setPdfApproval(null);
+    revokePdfApproval();
     setDeletedFile(null);
     const unwatch=file.watch((event)=>{
       // A save only retires an open/loading preview; audio and share keep running,
       // and the panel still re-reads the new size even with no preview shown.
       if(event.type==='deleted'){
-        setPdfApproval(null);
+        revokePdfApproval();
         setDeletedFile(file);
         handleDeleted();
       }else{
-        setPdfApproval(null);
+        revokePdfApproval();
         setDeletedFile(null);
         handleChanged();
       }
@@ -111,18 +176,22 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
     return <View style={{flex:1,padding:layout.compact?10:18,gap:10,backgroundColor:theme.colors.surface0}}>
       <View style={{flexDirection:'row',alignItems:'center',gap:12}}>
         <Text numberOfLines={1} selectable style={{flex:1,color:theme.colors.foreground,fontSize:lgSize}}>{file.name}</Text>
-        {!isDeleted && !autoLoad && webPdfApproved && <Pressable accessibilityRole="button" accessibilityLabel="关闭预览" onPress={()=>setPdfApproval(null)} style={{padding:12}}>
+        {!isDeleted && !autoLoad && webPdfApproved && <Pressable accessibilityRole="button" accessibilityLabel="关闭预览" onPress={revokePdfApproval} style={{padding:12}}>
           <Text style={{color:theme.colors.foreground,fontSize:baseSize}}>关闭预览</Text>
         </Pressable>}
       </View>
       <Text style={{color:muted,fontSize:smSize}}>{formatFileSize(file.size)}</Text>
       {!isDeleted && (autoLoad || webPdfApproved
         ? <View style={{flex:1,minHeight:220,borderWidth:1,borderColor:theme.colors.border}}>
-            <WebPdfPreview file={file} theme={theme} onDeleted={markDeleted} />
+            {autoLoad
+              ? <WebPdfPreview file={file} theme={theme} onDeleted={markDeleted} />
+              : pdfApproval
+                ? <ManualWebPdfPreview file={file} approval={pdfApproval.token} theme={theme} onDeleted={markDeleted} />
+                : null}
           </View>
         : <View style={{gap:10}}>
             <Text style={{color:muted,fontSize:smSize,lineHeight:20}}>此 PDF 超过 {formatFileSize(WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES)} 的网页端自动预览上限，加载预览会经中继传输整个文件。</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel="加载 PDF 预览" onPress={()=>setPdfApproval({file,approved:true})}
+            <Pressable accessibilityRole="button" accessibilityLabel="加载 PDF 预览" onPress={approvePdf}
               style={{padding:16,borderRadius:10,borderWidth:1,borderColor:theme.colors.border,minHeight:52,justifyContent:'center'}}>
               <Text style={{color:theme.colors.foreground,fontSize:fontSizeOf(theme,'lg',16),textAlign:'center'}}>加载 PDF 预览</Text>
             </Pressable>
@@ -131,7 +200,7 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
       {!isDeleted && !!error && <Text accessibilityRole="alert" selectable style={{color:theme.colors.statusDanger,fontSize:smSize}}>{error}</Text>}
     </View>;
   }
-  if(previewUrl)return <View style={{flex:1,padding:layout.compact?10:18,gap:10,backgroundColor:theme.colors.surface0}}>
+  if(ownedPreviewUrl)return <View style={{flex:1,padding:layout.compact?10:18,gap:10,backgroundColor:theme.colors.surface0}}>
     <View style={{flexDirection:'row',alignItems:'center',gap:12}}>
       <Text numberOfLines={1} style={{flex:1,color:theme.colors.foreground,fontSize:baseSize}}>{file.name}</Text>
       <Pressable accessibilityRole="button" accessibilityLabel="关闭预览" onPress={dropPreview} style={{padding:12}}>
@@ -139,7 +208,7 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
       </Pressable>
     </View>
     <View style={{flex:1,minHeight:220,borderWidth:1,borderColor:theme.colors.border}}>
-      <DocumentFrame url={previewUrl} testID="file-open-preview" />
+      <DocumentFrame url={ownedPreviewUrl} testID="file-open-preview" />
     </View>
     {nativeShare && button(busy.share?'正在准备文件…':'使用其他应用打开','share',busy.share)}
     {!!message && <Text style={{color:muted,fontSize:smSize}}>{message}</Text>}
