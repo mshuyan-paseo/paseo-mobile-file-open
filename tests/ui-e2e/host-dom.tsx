@@ -169,31 +169,45 @@ export class PluginFileConflictError extends Error {
   }
 }
 
+/**
+ * 218-A / MFO-Z2-03: faithful copy of the installed @getpaseo/plugin@0.22.4 SDK
+ * `useFileRead`/`useFileUrl` (dist/client/file.js:40-75).
+ *  - state is keyed `{file, read, state}`; a render with a different file/read immediately
+ *    returns `{status:"loading"}` BEFORE the effect runs (same-frame loading on file switch).
+ *  - every load carries a generation; a `deleted` event increments it, so a late in-flight
+ *    `file.url()` success/failure can never overwrite the deletion error back to ready.
+ */
 export function useFileUrl(file: any) {
-  const [state, setState] = useState<any>({ status: "loading" });
+  const read = "url";
+  const [state, setState] = useState<any>(() => ({ file, read, state: { status: "loading" } }));
   useEffect(() => {
+    let generation = 0;
     let active = true;
     fixture.useFileUrlHookCalls.push(file.path);
-    setState({ status: "loading" });
-    const resolve = () => {
-      fixture.fileUrlCalls.push(file.path);
-      file.url().then(
-        (url: string) => { if (active) setState({ status: "ready", url }); },
-        (error: unknown) => { if (active) setState({ status: "error", error }); },
-      );
+    const load = async () => {
+      const current = ++generation;
+      let next: any;
+      try {
+        fixture.fileUrlCalls.push(file.path);
+        next = { status: "ready", url: await file.url() };
+      } catch (error) {
+        next = { status: "error", error };
+      }
+      if (active && current === generation) setState({ file, read, state: next });
     };
-    resolve();
+    void load();
     const unwatch = file.watch((event: any) => {
       if (!active) return;
-      if (event.type === "deleted") {
-        setState({ status: "error", error: new PluginFileDeletedError("The file was deleted on disk.") });
-      } else {
-        resolve();
+      if (event.type === "changed") {
+        void load();
+        return;
       }
+      generation += 1;
+      setState({ file, read, state: { status: "error", error: new PluginFileDeletedError("The file was deleted on disk.") } });
     });
     return () => { active = false; unwatch(); };
-  }, [file]);
-  return state;
+  }, [file, read]);
+  return state.file === file && state.read === read ? state.state : { status: "loading" };
 }
 
 // ---------------------------------------------------------------------------

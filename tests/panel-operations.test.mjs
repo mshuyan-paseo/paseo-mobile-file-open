@@ -668,3 +668,60 @@ test('MFO-01: preview, share and audio exits mask ordinary emails from unknown f
   check(play.state().error, 'playAudio exit');
   assertIdle(play.state());
 });
+
+// ---------------------------------------------------------------------------
+// MFO-Z2-01 (dispatch 218-A): native preview URL completion queue vs disk-change
+// race. React may not have committed an earlier view.set({previewUrl}) yet when
+// file.watch delivers `changed`; the authoritative synchronous snapshot must still
+// retire that queued preview and explicitly write previewUrl:null.
+// ---------------------------------------------------------------------------
+
+test('MFO-Z2-01 (218-A): a disk change arriving before React commits a just-finished preview still retires it (queued previewUrl is never left on screen)', async () => {
+  let committed = { ...EMPTY_PANEL_STATE, busy: { ...EMPTY_PANEL_STATE.busy } };
+  const queuedPatches = [];
+  // Worst-case delayed React commit: view.set only queues a patch; view.current stays stale.
+  const view = { get current() { return committed; }, set(patch) { queuedPatches.push(patch); } };
+  const url = deferred();
+  const file = { name: 'a.pdf', extension: 'pdf', size: 1024, url: () => url.promise, readBytes: async () => new Uint8Array() };
+  const operations = createPanelOperations(view, () => ({ playAudio: null, share: null, dismissedAction: undefined }));
+
+  const pending = operations.run('preview', file);
+  url.resolve('blob:old-preview');
+  await pending;
+  // The operation queue finished (activeOps no longer has preview) and its patches are still
+  // uncommitted: committed state is untouched, old view.current.previewUrl is still null.
+  assert.equal(committed.previewUrl, null);
+  assert.ok(queuedPatches.some((patch) => patch.previewUrl === 'blob:old-preview'), 'the URL patch is queued but not yet rendered');
+
+  // Same-batch file.watch changed event: must see the synchronously recorded preview and retire it.
+  operations.handleChanged();
+  // React now flushes every queued patch in order.
+  for (const patch of queuedPatches) committed = { ...committed, ...patch };
+  assert.equal(committed.previewUrl, null, 'the old preview must not survive a disk change even when its URL was only queued');
+  assert.deepEqual(committed.busy, IDLE_BUSY);
+  assert.equal(committed.deleted, false);
+  assert.equal(committed.error, '');
+
+  // A later preview still opens normally (the explicit null patch did not wedge the state).
+  operations.reset();
+  for (const patch of queuedPatches.splice(0)) committed = { ...committed, ...patch };
+  const fresh = deferred();
+  const reopened = operations.run('preview', { ...file, url: () => fresh.promise });
+  fresh.resolve('blob:new-preview');
+  await reopened;
+  for (const patch of queuedPatches.splice(0)) committed = { ...committed, ...patch };
+  assert.equal(committed.previewUrl, 'blob:new-preview');
+  assertIdle(committed);
+});
+
+test('MFO-Z2-01 (218-A): a disk change that races an in-flight preview before its URL resolves still cancels the queued frame', async () => {
+  const { operations, file, url, state } = setup();
+  const pending = operations.run('preview', file);
+  // While previewLocalFile(file) is still pending, a save lands: preview is retired.
+  operations.handleChanged();
+  assertIdle(state());
+  url.resolve('blob:late-after-save');
+  await pending;
+  assert.equal(state().previewUrl, null, 'the late URL of a retired preview is dropped');
+  assertIdle(state());
+});

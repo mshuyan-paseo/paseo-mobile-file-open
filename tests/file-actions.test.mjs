@@ -543,10 +543,13 @@ test('MFO-01: sanitizeUiErrorMessage masks ordinary emails in unknown errors (pl
     sanitizeUiErrorMessage(new Error('contact alice+support@example.co.uk for help')),
     '操作失败：contact [邮箱已隐藏] for help',
   );
-  // An address embedded in a normal URL path is masked while the URL itself survives.
+  // 218-A / 217-M master (Z2-SHARED-03): RFC 5322 atext includes `/`, so an address glued
+  // after a URL path is scanned as one over-long local part and the WHOLE path-bearing span
+  // is masked. The URL path no longer survives here, but no address fragment leaks (safe
+  // over-masking; normal URLs without an `@` and URL userinfo credentials are unchanged).
   assert.equal(
     sanitizeUiErrorMessage('GET https://tracker.example.com/click/alice+tag@example.org failed'),
-    '操作失败：GET https://tracker.example.com/click/[邮箱已隐藏] failed',
+    '操作失败：GET https://[邮箱已隐藏] failed',
   );
   // URL userinfo keeps the historical credential placeholder (`[redacted]`); the
   // full address never survives even when the username is a plus-tagged email.

@@ -16,7 +16,7 @@
 import { useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { FilePanel } from "../../client/file-panel.tsx";
-import { PluginFileDeletedError, PluginFilePanelHost, fixture, type FileRecord } from "./host-dom.tsx";
+import { PluginFileDeletedError, PluginFilePanelHost, fixture, useFileUrl, type FileRecord } from "./host-dom.tsx";
 
 // Minimal but real PDF payload for the cached blob (layout/gate fixture).
 const PDF_BYTES = new TextEncoder().encode(
@@ -24,6 +24,10 @@ const PDF_BYTES = new TextEncoder().encode(
   "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>endobj\ntrailer<</Size 4/Root 1 0 R>>\n%%EOF",
 );
 const AUDIO_BYTES = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4, 0x57, 0x41, 0x56, 0x45]);
+
+// 218-A / MFO-Z2-03: deterministic in-flight URL gates for the real-browser host-double regressions.
+const heldUrlPaths = new Set<string>();
+const urlWaiters = new Map<string, Array<() => void>>();
 
 function makeFile(init: { path: string; name: string; extension: string; size: number; mimeType: string; bytes?: Uint8Array }) {
   const record: FileRecord = {
@@ -55,6 +59,13 @@ function makeFile(init: { path: string; name: string; extension: string; size: n
       record.urlCalls += 1;
       if (record.deleted) throw new PluginFileDeletedError("The file was deleted on disk.");
       if (record.nextReadError) { const error = record.nextReadError; record.nextReadError = null; throw error; }
+      if (heldUrlPaths.has(record.path)) {
+        await new Promise<void>((resolve) => {
+          const waiters = urlWaiters.get(record.path) ?? [];
+          waiters.push(resolve);
+          urlWaiters.set(record.path, waiters);
+        });
+      }
       // Web Paseo serves blob: cache URLs (DocumentFrame renders them); native
       // clients serve file:// cache URLs (the iOS share sheet requires them).
       if (fixture.platform !== "web") return `file:///cache/${record.name}`;
@@ -74,6 +85,9 @@ function makeFile(init: { path: string; name: string; extension: string; size: n
 const bigPdf = makeFile({ path: "/w/big.pdf", name: "big.pdf", extension: "pdf", size: 20 * 1024 * 1024 + 1, mimeType: "application/pdf" });
 const bigPdf2 = makeFile({ path: "/w/big2.pdf", name: "big2.pdf", extension: "pdf", size: 20 * 1024 * 1024 + 2, mimeType: "application/pdf" });
 const smallPdf = makeFile({ path: "/w/small.pdf", name: "small.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
+const smallPdf2 = makeFile({ path: "/w/small2.pdf", name: "small2.pdf", extension: "pdf", size: 2048, mimeType: "application/pdf" });
+const probePdf = makeFile({ path: "/w/probe.pdf", name: "probe.pdf", extension: "pdf", size: 2048, mimeType: "application/pdf" });
+const probePdf2 = makeFile({ path: "/w/probe2.pdf", name: "probe2.pdf", extension: "pdf", size: 2048, mimeType: "application/pdf" });
 const song = makeFile({ path: "/w/song.mp3", name: "song.mp3", extension: "mp3", size: 1024, mimeType: "audio/mpeg" });
 
 fixture.currentPath = bigPdf.file.path;
@@ -81,6 +95,9 @@ const fileHandles = new Map<string, any>([
   [bigPdf.file.path, bigPdf.file],
   [bigPdf2.file.path, bigPdf2.file],
   [smallPdf.file.path, smallPdf.file],
+  [smallPdf2.file.path, smallPdf2.file],
+  [probePdf.file.path, probePdf.file],
+  [probePdf2.file.path, probePdf2.file],
   [song.file.path, song.file],
 ]);
 function fileByPath(path: string) { return fileHandles.get(path); }
@@ -127,6 +144,25 @@ fixture.failNextRead = (path: string, message = "File unavailable.") => {
 fixture.resetPlayCalls = () => { fixture.playCalls.length = 0; };
 fixture.resetShareCalls = () => { fixture.shareCalls.length = 0; };
 fixture.resetUrlCalls = () => { fixture.fileUrlCalls.length = 0; fixture.useFileUrlHookCalls.length = 0; };
+fixture.holdNextUrl = (path: string) => { heldUrlPaths.add(path); };
+fixture.releaseHeldUrl = (path: string) => {
+  heldUrlPaths.delete(path);
+  for (const resolve of urlWaiters.get(path) ?? []) resolve();
+  urlWaiters.delete(path);
+};
+fixture.urlProbe = null as any;
+fixture.urlProbePath = null as string | null;
+fixture.urlProbeRenderLog = [] as Array<{ filePath: string; status: string; url: string | null }>;
+fixture.resetUrlProbeLog = () => { fixture.urlProbeRenderLog.length = 0; };
+fixture.setUrlProbe = (path: string | null) => { fixture.urlProbePath = path; fixture.urlProbe = null; bump(); };
+
+/** Hidden probe rendering the real host-double useFileUrl for isolated SDK-contract assertions. */
+function UrlProbe({ file }: { file: any }) {
+  const state = useFileUrl(file);
+  fixture.urlProbe = state;
+  fixture.urlProbeRenderLog.push({ filePath: file.path, status: state.status, url: state.url ?? null });
+  return <div data-url-probe={state.status} style={{ display: "none" }} />;
+}
 
 const theme = {
   colors: {
@@ -141,8 +177,10 @@ function App() {
   useSyncExternalStore(fixture.uiEmitter.subscribe, () => version);
   useSyncExternalStore(fixture.platformEmitter.subscribe, () => fixture.platform);
   const file = fileByPath(fixture.currentPath);
+  const probeFile = fixture.urlProbePath ? fileByPath(fixture.urlProbePath) : null;
   return (
     <div data-host-app style={{ height: "100vh", display: "flex", flexDirection: "column", alignItems: "center", backgroundColor: "#ececec" }}>
+      {probeFile ? <UrlProbe file={probeFile} /> : null}
       <div data-pane-bounds style={{ boxSizing: "border-box", width: fixture.paneWidth ?? (fixture.compact ? 420 : 900), height: 800, display: "flex", flexDirection: "column", backgroundColor: "#fff", border: "1px solid #bbb" }}>
         <PluginFilePanelHost>
           <FilePanel

@@ -338,6 +338,106 @@ try {
     await page.waitForSelector('[role="button"][aria-label="在 Paseo 内试听"]');
   });
 
+  // 218-A / MFO-Z2-03: the browser host double now mirrors the installed SDK useFileUrl
+  // ({file,read,state} render keying + deletion generation guard). These two regressions
+  // fail on the old double: (1) switching files briefly rendered the previous file's ready
+  // preview instead of loading; (2) a late in-flight URL overwrote a deletion error.
+  await test('MFO-Z2-03 218-A：切换文件首帧即官方 loading，不残留上一文件预览；URL 到达后显示新文件', async () => {
+    await page.evaluate(() => {
+      window.fixture.files.get('/w/small.pdf').deleted = false;
+      window.fixture.files.get('/w/small2.pdf').deleted = false;
+      window.fixture.releaseHeldUrl('/w/small2.pdf');
+      window.fixture.resetUrlCalls();
+      window.fixture.switchFile('/w/small.pdf');
+    });
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    const firstSrc = await page.getAttribute('iframe[data-testid="file-open-preview"]', 'src');
+    await page.evaluate(() => window.fixture.holdNextUrl('/w/small2.pdf'));
+    const frame = await page.evaluate(async () => {
+      window.fixture.switchFile('/w/small2.pdf');
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(null))));
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      return {
+        iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+        loading: document.querySelectorAll('[data-loading]').length,
+        src: iframe?.getAttribute('src') ?? null,
+        text: document.getElementById('root').textContent ?? '',
+      };
+    });
+    assert.equal(frame.iframes, 0, `first committed frame for the switched file must be loading, never the previous file's preview: ${JSON.stringify(frame)}`);
+    assert.ok(frame.loading >= 1, `official Loading must be rendered while the new URL is in flight: ${JSON.stringify(frame)}`);
+    assert.ok(frame.text.includes('small2.pdf'), 'the new file name is already shown');
+    await page.evaluate(() => window.fixture.releaseHeldUrl('/w/small2.pdf'));
+    await page.waitForFunction((previous) => {
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      return !!iframe && iframe.getAttribute('src') !== previous;
+    }, firstSrc);
+    const secondSrc = await page.getAttribute('iframe[data-testid="file-open-preview"]', 'src');
+    assert.ok(secondSrc && secondSrc !== firstSrc, 'after the new URL arrives, the iframe shows the new file, not the previous blob');
+    assert.equal(await page.locator('[data-loading]').count(), 0, 'loading disappears once the new URL is ready');
+    await page.evaluate(() => window.fixture.switchFile('/w/song.mp3'));
+    await page.waitForSelector('[role="button"][aria-label="在 Paseo 内试听"]');
+  });
+
+  await test('MFO-Z2-03 218-A：useFileUrl 切换文件的首个渲染帧即返回 loading（键控 {file,read,state}），绝不沿用上一文件 ready URL', async () => {
+    await page.evaluate(() => {
+      for (const path of ['/w/probe.pdf', '/w/probe2.pdf']) {
+        window.fixture.files.get(path).deleted = false;
+        window.fixture.releaseHeldUrl(path);
+      }
+      window.fixture.setUrlProbe('/w/probe.pdf');
+    });
+    await page.waitForFunction(() => window.fixture.urlProbe?.status === 'ready');
+    await page.evaluate(() => {
+      window.fixture.resetUrlProbeLog();
+      window.fixture.setUrlProbe('/w/probe2.pdf');
+    });
+    await page.waitForFunction(() => window.fixture.urlProbe?.status === 'ready' && window.fixture.urlProbe?.url);
+    const log = await page.evaluate(() => window.fixture.urlProbeRenderLog);
+    const firstFrameForNewFile = log.find((entry) => entry.filePath === '/w/probe2.pdf');
+    assert.ok(firstFrameForNewFile, `the switched probe rendered at least once: ${JSON.stringify(log)}`);
+    assert.equal(firstFrameForNewFile.status, 'loading', `the very first render frame for the new file must be loading, not the previous file's ready URL: ${JSON.stringify(log)}`);
+    assert.equal(firstFrameForNewFile.url, null);
+    await page.evaluate(() => window.fixture.setUrlProbe(null));
+  });
+
+  await test('MFO-Z2-03 218-A：删除事件使在途 URL 失效，迟到成功结果不得把 PluginFileDeletedError 覆盖回 ready', async () => {
+    await page.evaluate(() => {
+      const record = window.fixture.files.get('/w/probe.pdf');
+      record.deleted = false;
+      window.fixture.releaseHeldUrl('/w/probe.pdf');
+      window.fixture.setUrlProbe('/w/probe.pdf');
+    });
+    await page.waitForFunction(() => window.fixture.urlProbe?.status === 'ready');
+    await page.evaluate(() => window.fixture.setUrlProbe(null));
+    await page.evaluate(() => {
+      window.fixture.holdNextUrl('/w/probe.pdf');
+      window.fixture.setUrlProbe('/w/probe.pdf');
+    });
+    await page.waitForFunction(() => window.fixture.urlProbe?.status === 'loading');
+    await page.evaluate(() => window.fixture.deleteFile('/w/probe.pdf'));
+    await page.waitForFunction(() => window.fixture.urlProbe?.status === 'error');
+    const during = await page.evaluate(() => ({ status: window.fixture.urlProbe.status, name: window.fixture.urlProbe.error?.name }));
+    assert.equal(during.status, 'error');
+    assert.equal(during.name, 'PluginFileDeletedError');
+    // Release the in-flight URL AFTER deletion: it resolves with a blob URL, but the
+    // generation incremented by the delete event must discard it.
+    await page.evaluate(() => window.fixture.releaseHeldUrl('/w/probe.pdf'));
+    await page.waitForTimeout(120);
+    const after = await page.evaluate(() => ({
+      status: window.fixture.urlProbe?.status,
+      url: window.fixture.urlProbe?.url ?? null,
+      name: window.fixture.urlProbe?.error?.name,
+    }));
+    assert.equal(after.status, 'error', `late in-flight URL must not overwrite the deletion error: ${JSON.stringify(after)}`);
+    assert.equal(after.url, null);
+    assert.equal(after.name, 'PluginFileDeletedError');
+    await page.evaluate(() => {
+      window.fixture.files.get('/w/probe.pdf').deleted = false;
+      window.fixture.setUrlProbe(null);
+    });
+  });
+
   await test('MFO-R47-01 390 宽移动端：web PDF 自动预览出口真实 EBUSY fs 错误中文可见且零路径泄漏', async () => {
     await page.evaluate(() => {
       window.fixture.setPaneWidth(390);

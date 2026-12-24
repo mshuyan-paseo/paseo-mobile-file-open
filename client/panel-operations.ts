@@ -63,6 +63,19 @@ export function createPanelOperations(
 ) {
   const serials: Record<Operation, number> = { share: 0, audio: 0, preview: 0 };
   const activeOps = new Set<Operation>();
+  /**
+   * 218-A / MFO-Z2-01: authoritative synchronous memory snapshot of the panel state. React may
+   * not have committed an earlier `view.set(...)` yet (`file-panel.tsx` refreshes
+   * `view.current.current` only during render), so reading `view.current` inside handleChanged
+   * could miss a preview URL that was already queued (or shown) and fail to retire it. Every
+   * write below updates this snapshot synchronously before the queued React patch.
+   */
+  let snapshot: PanelState = { ...view.current, busy: { ...view.current.busy } };
+  /** Write one patch through the single authoritative snapshot first, then to the view. */
+  function write(patch: Partial<PanelState>): void {
+    snapshot = { ...snapshot, ...patch };
+    view.set(patch);
+  }
   /** The public busy map for the current in-flight set (never shared/mutated in place). */
   function busyState(): Record<Operation, boolean> {
     return { share: activeOps.has('share'), audio: activeOps.has('audio'), preview: activeOps.has('preview') };
@@ -73,7 +86,7 @@ export function createPanelOperations(
     activeOps.clear();
   }
   /** Another file is shown (or the panel remounts): nothing in flight may update it. */
-  function reset(): void { supersedeAll(); view.set(EMPTY_PANEL_STATE); }
+  function reset(): void { supersedeAll(); write(EMPTY_PANEL_STATE); }
   /**
    * The user closed the preview: drop that frame and let a pending preview URL
    * arrive unnoticed. A running share or audio preview is untouched — closing
@@ -82,7 +95,7 @@ export function createPanelOperations(
   function dropPreview(): void {
     serials.preview++;
     activeOps.delete('preview');
-    view.set({ previewUrl: null, busy: busyState() });
+    write({ previewUrl: null, busy: busyState() });
   }
   /**
    * The file changed on disk: retire a stale preview, clear a leftover deletion
@@ -92,13 +105,17 @@ export function createPanelOperations(
    * unlocked or invalidated by an unrelated save.
    */
   function handleChanged(): void {
-    const state = view.current;
+    const state = snapshot;
+    // The preview URL may be synchronously recorded here while its React commit is still
+    // queued; `activeOps.has('preview')` covers the in-flight/loading preview case.
     const retirePreview = state.previewUrl !== null || activeOps.has('preview');
     if (retirePreview) {
       serials.preview++;
       activeOps.delete('preview');
     }
-    view.set({
+    // Explicitly write previewUrl:null (never merely omit it) when retiring, so a queued
+    // `{previewUrl:url}` patch committed later in the same batch cannot leave the old frame on screen.
+    write({
       ...(retirePreview ? { previewUrl: null } : {}),
       busy: busyState(),
       deleted: false,
@@ -112,7 +129,7 @@ export function createPanelOperations(
    */
   function handleDeleted(): void {
     supersedeAll();
-    view.set({ previewUrl: null, busy: busyState(), deleted: true, error: '', message: FILE_DELETED_MESSAGE });
+    write({ previewUrl: null, busy: busyState(), deleted: true, error: '', message: FILE_DELETED_MESSAGE });
   }
   /** Unmount: results of running operations are no longer shown. */
   function invalidate(): void { supersedeAll(); }
@@ -130,16 +147,16 @@ export function createPanelOperations(
     const mine = ++serials[kind];
     const active = () => serials[kind] === mine;
     activeOps.add(kind);
-    view.set({ error: '', message: '', busy: busyState() });
+    write({ error: '', message: '', busy: busyState() });
     try {
       if (kind === 'preview') {
         const url = await previewLocalFile(file);
-        if (active()) view.set({ previewUrl: url });
+        if (active()) write({ previewUrl: url });
       } else if (kind === 'share') {
         if (!current.share) throw new Error('当前客户端未提供系统分享入口，请更新 Paseo 后重试。');
         const share = current.share;
         const result = await shareOnIOS(file, (content, options) => active() ? share(content, options) : Promise.resolve({ action: current.dismissedAction })) as { action?: unknown };
-        if (active()) view.set({ message: result.action === current.dismissedAction ? '已取消分享' : '系统分享菜单已关闭' });
+        if (active()) write({ message: result.action === current.dismissedAction ? '已取消分享' : '系统分享菜单已关闭' });
       } else {
         // The MIME type follows the file being played, not the one the panel showed when its
         // operations were created.
@@ -158,7 +175,7 @@ export function createPanelOperations(
           throw new Error(`音频 ${formatFileSize(bytes.byteLength)}，超过 ${formatFileSize(AUDIO_PREVIEW_LIMIT_BYTES)} 的应用内试听上限，请使用“其他应用打开”试听。`);
         }
         await current.playAudio({ base64: toBase64(bytes), mimeType: mime });
-        if (active()) view.set({ message: '试听结束' });
+        if (active()) write({ message: '试听结束' });
       }
     } catch (error) {
       // A file deleted mid-operation is explained by `handleDeleted()` alone:
@@ -170,7 +187,7 @@ export function createPanelOperations(
         handleDeleted();
         return;
       }
-      if (active()) view.set({ error: kind === 'audio' ? playbackErrorMessage(error) : sanitizeUiErrorMessage(error) });
+      if (active()) write({ error: kind === 'audio' ? playbackErrorMessage(error) : sanitizeUiErrorMessage(error) });
     } finally {
       // A superseded operation must not touch the busy lock: whoever superseded
       // it (supersedeAll / dropPreview / handleChanged / handleDeleted) already
@@ -179,7 +196,7 @@ export function createPanelOperations(
       // and let a second preview/audio run start while it is still in flight.
       if (!active()) return;
       activeOps.delete(kind);
-      view.set({ busy: busyState() });
+      write({ busy: busyState() });
     }
   }
   return { run, reset, dropPreview, handleChanged, handleDeleted, invalidate };
