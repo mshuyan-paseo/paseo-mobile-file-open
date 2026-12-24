@@ -16,7 +16,7 @@ WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听
 
 原生 iOS 0.14.0 上的 MP4 预览已由用户实机确认画面、播放控件及播放正常。PDF、其他编码/格式以及网页端行为尚未逐项实机验证；不兼容时仍可外部打开。Windows 默认程序打开插件保持独立。
 
-### Unreleased
+### v0.2.11（2026-12-25）
 
 - **派单 258-B（R76 终审共享脱敏母版同步；仅推 `origin/dev`，版本保持 `0.2.10`）**：仅对 `paseo-mobile-file-open` 执行 `node scripts/sync-gates.mjs --apply --repos` 同步终审母版 `shared/private-text-redaction.ts`（SHA-256 `8d87cd8229261e8ac6f418ca1302c677956d0cc1e108b0af4896ad2806face6a`，140098 字节），向量夹具 `tests/path-redaction-vectors.json` 保持 560 条、SHA-256 `dcb110af…` 不变；终审母版修复 PIR JSON 转义 Windows 路径与 CCE `PGPASSWORD=` 截断两处回归。本仓仅共享模块变更（`+1429/-138`），生产代码与测试零改动，`typecheck`、`build:check`、定向脱敏/向量测试与三项静态门禁均通过。
 
