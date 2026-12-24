@@ -1,6 +1,6 @@
 /**
  * Unified private-text acceptance vectors (dispatch 139 supplement; synced from
- * the 144-M master with 237 vectors, dispatch 144-N).
+ * the 144-M master, refreshed by dispatch 215-A to the 213-M master with 292 vectors).
  *
  * The synthetic samples live IN this repo (tests/path-redaction-vectors.json) —
  * no runtime reference to any file outside the repo. Every vector is exercised:

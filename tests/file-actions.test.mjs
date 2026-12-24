@@ -10,6 +10,7 @@ import {
   canPreview,
   formatFileSize,
   handledExtensions,
+  MAX_UI_ERROR_CHARS,
   playbackErrorMessage,
   previewKind,
   previewLocalFile,
@@ -620,5 +621,84 @@ test('MFO-01: email masking keeps existing normal URLs, MIME types and plugin Ch
     '文件已被删除或移动。',
   ]) {
     assert.equal(sanitizeUiErrorMessage(notice), notice, `plugin Chinese untouched: ${notice}`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// EMAIL-01 (dispatch 215-A / 213-M shared master): sentence-final punctuation,
+// long local parts / domain labels and asset/semver readability.
+// ---------------------------------------------------------------------------
+
+test('EMAIL-01 (215-A): sanitizeUiErrorMessage masks sentence-final/dash/ellipsis/Markdown/CJK-adjacent and long-label emails completely', () => {
+  const longLocal = `${'a'.repeat(36)}@example.com`;
+  const longLocal64 = `${'a'.repeat(64)}@example.com`;
+  const longLabel = `alice@${'d'.repeat(40)}.example.com`;
+  const cases = [
+    ['Upload failed for alice@example.com.', '操作失败：Upload failed for [邮箱已隐藏].'],
+    ['Upload failed for alice@example.com-', '操作失败：Upload failed for [邮箱已隐藏]-'],
+    ['Upload failed for alice@example.com...', '操作失败：Upload failed for [邮箱已隐藏]...'],
+    ['**alice@example.com.**', '操作失败：**[邮箱已隐藏].**'],
+    ['`alice@example.com.`', '操作失败：`[邮箱已隐藏].`'],
+    ['上传失败：alice@example.com.文件无法保存', '上传失败：[邮箱已隐藏].文件无法保存'],
+    ['联系 alice@example.com.谢谢', '联系 [邮箱已隐藏].谢谢'],
+    ['“alice@example.com.”', '操作失败：“[邮箱已隐藏].”'],
+    ['alice@example.com.— next', '操作失败：[邮箱已隐藏].— next'],
+    ["o'brien@example.com.", '操作失败：[邮箱已隐藏].'],
+    ['alice!@example.com.', '操作失败：[邮箱已隐藏].'],
+    [`contact ${longLocal}.`, '操作失败：contact [邮箱已隐藏].'],
+    [`contact ${longLocal64}.`, '操作失败：contact [邮箱已隐藏].'],
+    [`contact ${longLabel}.`, '操作失败：contact [邮箱已隐藏].'],
+    ['user@163.com.', '操作失败：[邮箱已隐藏].'],
+    ['first alice@example.com. second bob@example.org- done', '操作失败：first [邮箱已隐藏]. second [邮箱已隐藏]- done'],
+  ];
+  for (const [raw, expected] of cases) {
+    const out = sanitizeUiErrorMessage(new Error(raw));
+    assert.equal(out, expected, `exact masked display for ${raw}`);
+    assert.equal(sanitizeUiErrorMessage(raw), expected, `plain string form: ${raw}`);
+    assert.equal(sanitizeUiErrorMessage(out), out, `idempotent: ${raw}`);
+    for (const fragment of ['alice', 'bob@', 'example.com', 'example.org', '163.com', 'aaaa', 'dddddddd', "o'brien"]) {
+      assert.ok(!out.includes(fragment), `no plaintext fragment ${fragment} from ${raw}: ${out}`);
+    }
+    assert.ok(!out.includes('[redacted]@'), `long emails must not be half-masked: ${out}`);
+  }
+  assert.equal(
+    playbackErrorMessage(new Error('AudioContext unavailable: user bob@example.org.')),
+    '操作失败：AudioContext unavailable: user [邮箱已隐藏].',
+  );
+});
+
+test('EMAIL-01 (215-A): sanitizeUiErrorMessage redacts before the 300-char cap at every straddling boundary (trailing period included)', () => {
+  const filler = 'neutral '.repeat(60);
+  let sawMaskedPlaceholder = 0;
+  for (let prefixLength = 0; prefixLength <= 360; prefixLength += 1) {
+    const raw = `${filler.slice(0, prefixLength)}alice@example.com.`;
+    const out = sanitizeUiErrorMessage(raw);
+    assert.ok(out.length <= MAX_UI_ERROR_CHARS, `bounded at ${prefixLength}: ${out.length}`);
+    for (const fragment of ['alice', 'example.com', 'example.co', '@ex', 'lice@', 'e.com']) {
+      assert.ok(!out.includes(fragment), `prefixLength=${prefixLength} must not leak ${fragment}: ${out}`);
+    }
+    assert.equal(sanitizeUiErrorMessage(out), out, `idempotent at ${prefixLength}`);
+    if (out.includes('[邮箱已隐藏]')) sawMaskedPlaceholder += 1;
+  }
+  assert.ok(sawMaskedPlaceholder > 200, `ordinary lengths carry the full email placeholder (${sawMaskedPlaceholder} cases)`);
+  const emphasized = sanitizeUiErrorMessage(`${'neutral '.repeat(39)}**alice@example.com.**`);
+  assert.ok(emphasized.length <= MAX_UI_ERROR_CHARS);
+  for (const fragment of ['alice', 'example.com', 'example.co', '@ex', 'lice@', 'e.com']) {
+    assert.ok(!emphasized.includes(fragment), `wrapped address across the cap leaked ${fragment}: ${emphasized}`);
+  }
+  assert.equal(sanitizeUiErrorMessage(emphasized), emphasized);
+});
+
+test('EMAIL-01 (215-A): asset multipliers and semver package coordinates are not falsely masked as email', () => {
+  for (const raw of [
+    'Cannot decode icon@2x.webp or sprite@3x.png',
+    'Cannot decode assets/icon@2x.png',
+    'Cannot resolve package left-pad@1.3.0-rc from registry',
+    'mypkg@1.2.3-rc.1',
+  ]) {
+    const out = sanitizeUiErrorMessage(raw);
+    assert.equal(out, `操作失败：${raw}`, `kept readable: ${raw}`);
+    assert.ok(!out.includes('[邮箱已隐藏]'), `not masked as email: ${raw}`);
+    assert.equal(sanitizeUiErrorMessage(out), out, `idempotent readable text: ${raw}`);
   }
 });
