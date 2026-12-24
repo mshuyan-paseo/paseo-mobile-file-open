@@ -1,6 +1,7 @@
 /**
  * Dispatch 218-A — MFO carries the shared redaction master (353 vectors at 217-M; 444 at 220-M;
- * 475 at 224-M with 31 new d224-* mixed-script IDN / version-prefixed e-mail vectors).
+ * 475 at 224-M with 31 new d224-* mixed-script IDN / version-prefixed e-mail vectors; 487 at
+ * 228-M with 12 new d228m-* PEM private-key whole-block / preserved-public-block vectors).
  * Covers hyphen-suffix, ASCII+IDN domain, RFC 5322 atext and quoted-string local parts
  * through the repo's production display funnel (`sanitizeUiErrorMessage`) and the
  * playback unknown-error fallback.
@@ -61,14 +62,17 @@ test('218-A (217-M master): MFO playback unknown-error fallback uses the same ma
   }
 });
 
-test('218-A/224-M: MFO vector fixture carries 475 entries including the 217-M and 224-M regressions', () => {
+test('218-A/228-M: MFO vector fixture carries 487 entries including the 217-M, 224-M and 228-M regressions', () => {
   const fixture = JSON.parse(readFileSync(new URL('./path-redaction-vectors.json', import.meta.url), 'utf8'));
-  assert.equal(fixture.vectors.length, 475);
+  assert.equal(fixture.vectors.length, 487);
   for (const id of ['d217-email-hyphen-suffix-please', 'd217-email-idn-ascii-label-cn', 'd217-email-atext-ampersand', 'd217-email-quoted-local-ops']) {
     assert.ok(fixture.vectors.some((v) => v.id === id), `missing 217-M vector ${id}`);
   }
   for (const id of ['d224-idn-mixed-vermoegensberater-period', 'd224-version-prefixed-release-example-com', 'd224-com1-hyphen-suffix-rollback']) {
     assert.ok(fixture.vectors.some((v) => v.id === id), `missing 224-M vector ${id}`);
+  }
+  for (const id of ['d228m-pem-private-key-multiline-short-last-line', 'd228m-pem-unclosed-truncated-openssh-payload-tail-fail-closed', 'd228m-pem-certificate-preserved']) {
+    assert.ok(fixture.vectors.some((v) => v.id === id), `missing 228-M vector ${id}`);
   }
 });
 

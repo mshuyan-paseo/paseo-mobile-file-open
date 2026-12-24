@@ -1,7 +1,7 @@
 # 文件打开与试听 — 原始需求档案
 
 - 插件 ID：`paseo-mobile-file-open`
-- 最后更新：`2026-12-24`（派单 224-B 阶段一+阶段二（阶段二仅推 `origin dev`，版本保持 `0.2.10`）：阶段二精准同步 224-M 定稿母版（SHA-256 `615c3d…`）与 475 条共享向量，MFO 展示/试听漏斗逐条通过，夹具计数断言 444→475 并追加代表性 d224 向量，全套门禁与全量测试通过；阶段一：MFO-01 手动批准大 PDF 改用一次 URL 获取，不挂自动重读 `useFileUrl`，`changed` 同步撤销批准令牌并全程零新增 `file.url()`，迟到结果丢弃；MFO-02 文件系统错误只认显式 errno 白名单与 `UNKNOWN`，`EncodingError` 优先解码判断并保留路径含 decode 的 EACCES 回归；MFO-03 原生预览 URL 绑定所属文件句柄，切换文件首帧不显示旧控件/内容；MFO-04 浏览器夹具 changed 按新 revision 生成新 URL 并释放旧 URL，补小 PDF 原位刷新正向断言。脚本/UI 结构与真实浏览器回归先红后绿。前次 220-A 阶段二：经 `sync-gates --apply --repos paseo-mobile-file-open` 同步 220-M 共享脱敏母版（SHA-256 `f165b1e5…`，444 条向量）；既有脱敏测试 `tests/fix218a-redaction.test.mjs` 补 220-M 回归经显示漏斗 `sanitizeUiErrorMessage` 与试听兜底 `playbackErrorMessage` 覆盖引号内含 @、域字面量、`alice@example.网站优化` 保留“优化”、`alice@example.mov` 整封、`clip@2x.mov` 原样，断言精确输出与幂等；旧 217-M 副本先红后同步转绿；当前向量计数与标题更新 444；全套门禁通过并推 `origin dev`；版本保持 `0.2.10`。前次 218-A：217-M 同步与 MFO-Z2-01/02/03 收敛根治；215-A：213-M 同步）
+- 最后更新：`2026-12-24`（派单 228-B 阶段二（同步 228-M 定稿母版并普通提交推送 `origin dev`，版本保持 `0.2.10`、SDK `0.22.4`，不改 main/tag/不发版/不重载插件）：仅三仓 `sync-gates --apply` 同步 `shared/private-text-redaction.ts`（SHA-256 `13a1fb26…`，PEM 私钥整块/未闭合 fail-closed）与 487 条向量（SHA-256 `a494b1f3…`，保留 475 + 12 条 `d228m-*`）；新增 `tests/fix228b-stage2-redaction.test.mjs` 两漏斗 PEM 整块遮蔽/幂等/零残片、截断 fail-closed 与公开证书保留回归；`fix218a-redaction` 计数/标题按契约更新为 487 并追加 `d228m-*` ID；`path-redaction-vectors.test.mjs` 仅为 `d228m-*` 适配本仓单行折叠与 300 字历史上限下保存型公钥截断的表示差异，`mustNotContain` 原始输出断言零削弱；MFO 不含 `local-daemon-connection.ts`，ASC-2 不涉及本仓）；前次 派单 228-B 阶段一（仅改工作树，不提交/不推送/不改版本号/main/tag/母版与向量夹具，版本保持 `0.2.10`、SDK `0.22.4`）：MFO-1 补齐 `shared/file-actions.ts` 显式 libuv/POSIX 可读路径 fs errno 白名单（新增 ESTALE/EREMOTEIO/ENOMEDIUM/ENXIO/ENODATA/ENOBUFS/EWOULDBLOCK/EMLINK/ENOLCK/ETXTBSY/EBADMSG/EUCLEAN 等），支持从 `Error.code` 辅助识别同一白名单内 errno，保持 `ERROR:`/`AUDIO_ERROR:`/`EVENT:` 等非 fs 标签原样保留原因；同步 `tests/path-redaction-vectors.test.mjs` 本地镜像；新增 `tests/fix228b-mfo-errno.test.mjs` 两漏斗全矩阵回归，旧代码 3 失败/2 通过 → 修后全绿）；前次 派单 224-B 阶段一+阶段二（阶段二仅推 `origin dev`，版本保持 `0.2.10`）：阶段二精准同步 224-M 定稿母版（SHA-256 `615c3d…`）与 475 条共享向量，MFO 展示/试听漏斗逐条通过，夹具计数断言 444→475 并追加代表性 d224 向量，全套门禁与全量测试通过；阶段一：MFO-01 手动批准大 PDF 改用一次 URL 获取，不挂自动重读 `useFileUrl`，`changed` 同步撤销批准令牌并全程零新增 `file.url()`，迟到结果丢弃；MFO-02 文件系统错误只认显式 errno 白名单与 `UNKNOWN`，`EncodingError` 优先解码判断并保留路径含 decode 的 EACCES 回归；MFO-03 原生预览 URL 绑定所属文件句柄，切换文件首帧不显示旧控件/内容；MFO-04 浏览器夹具 changed 按新 revision 生成新 URL 并释放旧 URL，补小 PDF 原位刷新正向断言。脚本/UI 结构与真实浏览器回归先红后绿。前次 220-A 阶段二：经 `sync-gates --apply --repos paseo-mobile-file-open` 同步 220-M 共享脱敏母版（SHA-256 `f165b1e5…`，444 条向量）；既有脱敏测试 `tests/fix218a-redaction.test.mjs` 补 220-M 回归经显示漏斗 `sanitizeUiErrorMessage` 与试听兜底 `playbackErrorMessage` 覆盖引号内含 @、域字面量、`alice@example.网站优化` 保留“优化”、`alice@example.mov` 整封、`clip@2x.mov` 原样，断言精确输出与幂等；旧 217-M 副本先红后同步转绿；当前向量计数与标题更新 444；全套门禁通过并推 `origin dev`；版本保持 `0.2.10`。前次 218-A：217-M 同步与 MFO-Z2-01/02/03 收敛根治；215-A：213-M 同步）
 - 维护规范：遵循 `paseo-island/requirements-spec.md`；凡需求新增、修改、纠偏或退役，须在同一次改动提交中同步更新本文件及对应自动化测试绑定。
 
 ## 需求条目
@@ -146,7 +146,7 @@
 - 自动化验证：
   - `tests/fix218a-redaction.test.mjs` :: `218-A (217-M master): MFO display funnel masks hyphen/IDN/atext/quoted emails whole`
   - `tests/fix218a-redaction.test.mjs` :: `218-A (217-M master): MFO playback unknown-error fallback uses the same master and keeps assets/semver readable`
-  - `tests/fix218a-redaction.test.mjs` :: `218-A/224-M: MFO vector fixture carries 475 entries including the 217-M and 224-M regressions`
+  - `tests/fix218a-redaction.test.mjs` :: `218-A/228-M: MFO vector fixture carries 487 entries including the 217-M, 224-M and 228-M regressions`
   - `tests/panel-operations.test.mjs` :: `MFO-Z2-01 (218-A): a disk change arriving before React commits a just-finished preview still retires it (queued previewUrl is never left on screen)`
   - `tests/panel-operations.test.mjs` :: `MFO-Z2-01 (218-A): a disk change that races an in-flight preview before its URL resolves still cancels the queued frame`
   - `tests/ui-e2e/verify-ui.mjs` :: `MFO-Z2-03 218-A：切换文件首帧即官方 loading，不残留上一文件预览；URL 到达后显示新文件`
@@ -164,7 +164,7 @@
 - 验证级别：`auto`
 - 自动化验证：
   - `tests/fix218a-redaction.test.mjs` :: `220-M (444 vectors): MFO display and playback funnels mask quoted-@, domain-literal, Chinese-suffix and .mov exactly, keep clip@2x.mov readable`
-  - `tests/fix218a-redaction.test.mjs` :: `218-A/224-M: MFO vector fixture carries 475 entries including the 217-M and 224-M regressions`
+  - `tests/fix218a-redaction.test.mjs` :: `218-A/228-M: MFO vector fixture carries 487 entries including the 217-M, 224-M and 228-M regressions`
 
 ### REQ-08：派单 224-B 阶段一+阶段二 大 PDF 手动预览一次性 URL、文件系统错误白名单、原生预览归属、夹具保真与 224-M 母版同步
 - 状态：`active`
@@ -186,7 +186,41 @@
   - `tests/ui-e2e/verify-ui.mjs` :: `MFO-01 224-B：手动批准大 PDF 不用自动重读 hook，changed 撤销批准且全程零新增 file.url()`
   - `tests/ui-e2e/verify-ui.mjs` :: `MFO-01 224-B：手动批准大 PDF 的 URL 迟到结果在 changed 撤权后被丢弃，不重新显示旧内容`
   - `tests/ui-structure/file-panel.structure.test.tsx` :: `web large PDF (>20 MB) never mounts the auto-reloading useFileUrl hook; manual approval is one-shot and closes back to the gate`
-  - `tests/fix218a-redaction.test.mjs` :: `218-A/224-M: MFO vector fixture carries 475 entries including the 217-M and 224-M regressions`
+  - `tests/fix218a-redaction.test.mjs` :: `218-A/228-M: MFO vector fixture carries 487 entries including the 217-M, 224-M and 228-M regressions`
+
+### REQ-09：派单 228-B 阶段一 MFO-1 完整真实 libuv/POSIX 可读路径 fs errno 显式白名单与 Error.code 辅助识别
+- 状态：`active`
+- 来源：用户原始指令（2026-12-24 派单 228-B 阶段一，依据 `artifacts/self-check-204/final-zero-227-z2.md` MFO-1 终审立项）。**阶段一仅改工作树**：不提交、不推送、不发版、不改版本号/main/tag、不安装或重载插件、不改 `scripts/` 与共享脱敏母版/真实向量夹具（保持 `0.2.10` / `0.22.4`）。
+- 原始需求：`shared/file-actions.ts` 补齐完整真实 libuv/POSIX 可读路径文件系统 errno 白名单，至少加入 `ESTALE`、`EREMOTEIO`、`ENOMEDIUM`、`ENXIO`、`ENODATA`、`ENOBUFS`、`EWOULDBLOCK`、`EMLINK`、`ENOLCK`、`ETXTBSY`、`EBADMSG`、`EUCLEAN`，并核对 Node `os.constants.errno` 补全其余真实 fs errno；同时支持从 `Error.code` 辅助识别已知 fs errno；保持显式白名单不回退宽正则，`ERROR:`/`AUDIO_ERROR:`/`EVENT:` 等非 fs 标签仍保留原因；同步 `tests/path-redaction-vectors.test.mjs` 本地镜像；两漏斗全矩阵回归，含无路径消息中出现 `decode` 词时不误报设备解码失败。
+- 验收场景与真实宿主契约：
+  1. **显式白名单完整且克制**：`FS_GENERIC_ERRNO_CODES` 保留 9 个专门中文映射 errno（EACCES/EPERM/EBUSY/ENOENT/EMFILE/ENFILE/EIO/EISDIR/ENOTDIR）与既有 27 个通用 errno，新增 `ESTALE/EREMOTEIO/ENOMEDIUM/EMEDIUMTYPE/ENXIO/ENODATA/ENOBUFS/EWOULDBLOCK/EMLINK/ENOLCK/ENOLINK/EMULTIHOP/EREMOTE/ETXTBSY/EBADMSG/EUCLEAN/ERANGE/ENOTTY/EILSEQ/EPROTO/EDEADLOCK`；集合是静态显式名字，不使用宽泛 `E[A-Z]+:` 正则；仅 socket/IPC/DNS/进程控制/数学类 errno 不纳入，避免把非文件系统失败误报为读取失败。核对 Node `os.constants.errno`（Windows Node v24 报告 134 项含 POSIX 与 WSA 网络码）：本白名单覆盖其中 fs 可读路径相关项及跨平台 libuv/POSIX 补充项（Windows 常量表缺失的 Linux/NFS/远程 fs errno 由显式名字补齐）。
+  2. **两漏斗全矩阵**：`sanitizeUiErrorMessage`（展示）与 `playbackErrorMessage`（试听）对 `Error` 与纯字符串两种输入、全部专门/通用白名单 errno 都输出固定中文指引（专门映射优先，其余为通用「读取文件失败，请稍后重试或使用其他应用打开。」），`操作失败：` 英文回退不出现、路径/邮箱/凭据仍按共享漏斗脱敏、输出 ≤300 且再次进入漏斗幂等。
+  3. **Error.code 辅助**：抛出对象为 `Error` 且 `.code` 是同一显式白名单成员（或字面 `UNKNOWN` 哨兵）时，即使 `message` 没有 `CODE:` 前缀、也没有绝对路径，仍按该 errno 分类（专门映射优先，否则通用中文）；消息文本里更具体的 errno 前缀优先于 `.code`。非白名单 `.code`（`ERROR`/`AUDIO_ERROR`/`EVENT`/`EXCEPTION`/`EZZZ`/`ERR_INVALID_ARG_TYPE` 等）不被识别，仍保留普通原因；`EncodingError` 仍优先返回设备解码提示。
+  4. **decode 词不误报**：含真实 fs errno（文本前缀或 `Error.code`）但无绝对路径的消息即使包含 `decode`/`decode playlist.mp3`/`failed to decode audio frame`，两漏斗仍归读取失败中文，不落入 `/decode/i` 的设备解码提示；普通非 fs 的 `ERROR: Failed to decode audio stream`/`AUDIO_ERROR: …`/`EVENT: unable to decode frame` 仍按既有契约给解码提示。
+  5. **本地镜像同步**：`tests/path-redaction-vectors.test.mjs` 的 `FS_GENERIC_ERRNO_CODES` 镜像逐项同步生产集合（不改共享母版/`tests/path-redaction-vectors.json` 夹具）；既有 475 条向量与 `file-actions`/`fix224b-mfo` 回归全部保持通过。
+- 验证级别：`auto`
+- 自动化验证：
+  - `tests/fix228b-mfo-errno.test.mjs` :: `MFO-1 228-B: the whitelist is explicit and complete for the real fs errno matrix (no duplicate entries)`
+  - `tests/fix228b-mfo-errno.test.mjs` :: `MFO-1 228-B: every whitelisted fs errno maps both funnels to its fixed Chinese guidance and hides paths, for Error and plain-string inputs`
+  - `tests/fix228b-mfo-errno.test.mjs` :: `MFO-1 228-B: pathless messages containing "decode" still classify by fs errno in both funnels (no false decode verdict)`
+  - `tests/fix228b-mfo-errno.test.mjs` :: `MFO-1 228-B: Error.code carrying a known fs errno is recognized even when the message has no errno prefix and no absolute path`
+  - `tests/fix228b-mfo-errno.test.mjs` :: `MFO-1 228-B: non-fs labels / non-whitelisted codes are NOT captured by Error.code or a broad regex`
+
+  - `tests/ui-e2e/verify-ui.mjs` :: `228-B MFO-1 桌面宽屏：真实 ESTALE/EWOULDBLOCK 等新 errno 读取错误（无路径、消息含 decode）渲染通用读取失败中文而非解码失败`
+
+### REQ-10：派单 228-B 阶段二 同步 228-M 母版（PEM 私钥整块遮蔽与 487 向量）及 MFO 回归
+- 状态：`active`
+- 来源：用户原始指令（2026-12-24 派单 228-B 阶段二；228-M 定稿母版与 `fix-228m/report-228m.md`，在本仓 228-B 阶段一已审核通过的工作树上提交推送 `origin dev`）。**不发版**：不改版本号/main/tag，不安装或重载插件，保持 `0.2.10` / `0.22.4`。
+- 原始需求：只对 `archived-session-cleanup,ctrl-click-explorer,paseo-mobile-file-open` 执行 `node scripts/sync-gates.mjs --apply --repos ...` 同步 228-M 母版，不改其他仓；更新受影响的向量计数与文档；各仓补 PEM 私钥整块遮蔽回归（ASC 另补 SDK 诊断日志隐藏非主目录绝对路径）；不削弱旧断言；MFO 全套门禁含全量 `npm test`。
+- 验收场景与真实宿主契约：
+  1. **母版与夹具精准同步**：`shared/private-text-redaction.ts` 与模板 SHA-256 `13a1fb2628dffe8560e439c0331f41fac309b2d61801c3f612d5d7a80b76587e` 一致；`tests/path-redaction-vectors.json` 与模板 SHA-256 `a494b1f3b19b2a2e1f578bc606237b9482c13d98a497c1cb6b6255358661255a` 一致，487 条（既有 475 条逐字保留 + 12 条 `d228m-*`）；`sync-gates.mjs --check --repos <三仓>` 全绿。本仓无 `server/local-daemon-connection.ts`，SDK 诊断日志白名单同步由 ASC 承载。
+  2. **PEM 私钥整块回归（两生产漏斗）**：新增 `tests/fix228b-stage2-redaction.test.mjs`，全合成假密钥（解码为 NOT a real private key）含 `BEGIN RSA PRIVATE KEY`、多行体、仅 12 字符短末行 `YXRlcmlhbC4=` 与 `END`。`sanitizeUiErrorMessage` 与 `playbackErrorMessage`（本仓展示漏斗会把换行/制表符折叠为单行空格后交共享权威）均把整块替换为**单个** `[redacted]` 占位，前缀/后缀说明保留、恰好一个占位、≤300、幂等，`BEGIN/END`/各体行/短末行零残片；未闭合截断 `BEGIN OPENSSH PRIVATE KEY` 头及后续 PEM 形状负载 fail-closed 不外泄；公开 `CERTIFICATE`/`PUBLIC KEY` 材料保持可读不被误遮。
+  3. **向量全量回归与表示差异契约**：`tests/fix218a-redaction.test.mjs` 旧计数断言按新契约更新为 487 并追加代表性 `d228m-*` ID；`tests/path-redaction-vectors.test.mjs` 对 `d228m-*` 仅将 `mustContain` 与生产输出同时折叠空白以匹配本仓既有单行化；`mustNotContain`（PEM 敏感片段/路径/邮箱/凭据占位不得出现）仍对生产原始输出逐字检查。390 字保存型公钥负控 `d228m-pem-public-keys-preserved` 因本仓 300 字历史上限只容下前两完整公钥块与第三块头部，断言输出恰为 300 且以标准 `…` 结束、前三块头/前两完整块保留、绝不出现 `[redacted]`/`[REDACTED]` 凭据占位；其余 486 条 mustContain 原样逐条通过。
+- 验证级别：`auto`
+- 自动化验证：
+  - `tests/fix228b-stage2-redaction.test.mjs` :: `228-B stage2 MFO: PEM private-key block including its short final line is replaced whole by both production funnels`
+  - `tests/fix228b-stage2-redaction.test.mjs` :: `228-B stage2 MFO: unclosed/truncated PEM header is fail-closed and non-private CERTIFICATE/PUBLIC blocks stay readable`
+  - `tests/fix218a-redaction.test.mjs` :: `218-A/228-M: MFO vector fixture carries 487 entries including the 217-M, 224-M and 228-M regressions`
 
 ## 非目标与显式取舍
 
@@ -196,6 +230,10 @@
 - 本次 51-D 仅推 dev，不发版、不改版本号、不动 main、不打 tag、不安装/重载插件或重启 Paseo。
 
 ## 需求变更记录
+
+- `2026-12-24`（派单 228-B 阶段二，基线 dev `b488c71` / v0.2.10，普通提交并推送 `origin dev`，不改版本号/main/tag、不发版/不重载插件）：经 `node scripts/sync-gates.mjs --apply --repos archived-session-cleanup,ctrl-click-explorer,paseo-mobile-file-open` 精准同步 228-M 定稿母版 `shared/private-text-redaction.ts`（`13a1fb26…`）与 `tests/path-redaction-vectors.json`（`a494b1f3…`，487 条，新增 12 条 `d228m-*`）。新增 `tests/fix228b-stage2-redaction.test.mjs` 两条回归：合成假 RSA PEM（含 12 字符短末行）经 `sanitizeUiErrorMessage`/`playbackErrorMessage` 整块为单个 `[redacted]`、保留前后文、≤300、幂等、零头尾/体行/短尾残片；未闭合截断 OPENSSH 头 fail-closed；公开证书/公钥保留可读。旧计数断言 `fix218a-redaction.test.mjs::218-A/224-M...475...` 按新契约改名为 `218-A/228-M: MFO vector fixture carries 487 entries including the 217-M, 224-M and 228-M regressions` 并断言 487 + 代表性 `d228m-*` ID；同步本文件三处绑定名。`path-redaction-vectors.test.mjs` 仅为 `d228m-*` 适配 MFO 先折叠换行的表示差异与 `d228m-pem-public-keys-preserved` 在 300 字上限下第三块被标准 `…` 截断的可见性断言，原始输出 `mustNotContain` 零削弱，其余旧向量断言零改动。同步 OVERVIEW Unreleased 与本文件 REQ-10/最后更新；证据 `artifacts/self-check-204/fix-228b/stage2/`（不入 Git）。
+
+- `2026-12-24`（派单 228-B 阶段一，基线 dev `b488c71` / v0.2.10，仅改工作树，不提交/不推送/不发版/不改版本号/main/tag/母版与向量夹具）：**MFO-1（先红后绿）** `shared/file-actions.ts` 补全显式 libuv/POSIX 可读路径 fs errno 白名单（原 27 通用项之外新增 21 项，含派单点名的 ESTALE/EREMOTEIO/ENOMEDIUM/ENXIO/ENODATA/ENOBUFS/EWOULDBLOCK/EMLINK/ENOLCK/ETXTBSY/EBADMSG/EUCLEAN 及 EDEADLOCK/EMEDIUMTYPE/ENOLINK/EMULTIHOP/EREMOTE/ERANGE/ENOTTY/EILSEQ/EPROTO），新增 `fsErrorCodeFromError` 仅认同一白名单/UNKNOWN 的 `Error.code` 作为辅助分类，展示与试听两漏斗共用且 `playbackErrorMessage` 把原始错误交给展示漏斗以保留 `.code`；`ERROR:`/`AUDIO_ERROR:`/`EVENT:` 等仍保留原因。同步 `tests/path-redaction-vectors.test.mjs` 本地镜像。新增 `tests/fix228b-mfo-errno.test.mjs` 5 条确定性回归（全矩阵两漏斗×Error/字符串、无路径 decode 误报、Error.code 辅助、非 fs 标签反例与 EncodingError 优先）：旧代码 3 失败/2 通过（ESTALE 等展示英文回退、无路径 decode 被误报、Error.code 未识别）→ 修后全绿；既有 file-actions/fix224b/475 向量合计 994 条保持通过。同步 OVERVIEW Unreleased 与本档案 REQ-09/最后更新；证据 `artifacts/self-check-204/fix-228b/mfo/`（不入 Git）。
 
 - `2026-12-24`（派单 224-B 阶段二，基线 dev `a9d2a0b` + 阶段一未提交改动 / v0.2.10，仅推 `origin dev`，不发版、不改版本号/main/tag）：经精准 `sync-gates.mjs --apply --repos archived-session-cleanup,ctrl-click-explorer,paseo-mobile-file-open` 同步 224-M 定稿母版 `shared/private-text-redaction.ts`（SHA-256 `615c3d…`）与 `tests/path-redaction-vectors.json`（SHA-256 `728c35…`，475 条，新增 31 条 `d224-*`）；生产代码零改动，MFO 展示/试听漏斗对 475 条共享向量逐条通过，确认混合文字 IDN/punycode/版本前缀/com1 类末标签整封遮蔽收紧符合母版契约且非邮箱预发布版本等正常业务文本未被误伤；唯一旧测试漂移 `fix218a-redaction.test.mjs` 夹具计数 444→475，更新标题/计数并追加代表性 `d224-*` ID 断言，其他 220-M/218-B/215-B 断言零修改全绿；同步更新本文件 REQ-08/绑定/变更记录、顶栏摘要与 `OVERVIEW.md` Unreleased；证据 `artifacts/self-check-204/fix-224b/paseo-mobile-file-open/stage2-*.log`（不入 Git）。
 - `2026-12-24`（派单 224-B 阶段一，基线 dev `a9d2a0b` / v0.2.10，仅改工作树，不提交/不推送/不发版/不改版本号）：**MFO-01（先红后绿）** `client/file-panel.tsx` 手动批准大 PDF 改 `ManualWebPdfPreview` 一次性 `file.url()` 并引入可同步撤销的批准令牌，`changed` 撤权丢弃迟到结果；旧代码真实浏览器红（changed 后 `urlCalls:1` 新增整文件读取，批准挂载 useFileUrl hook）→ 修后两条新浏览器用例绿、`verify:ui` 28/28。**MFO-02（先红后绿）** `shared/file-actions.ts` `FS_CODE_RE` 替换为显式 errno 白名单 + `UNKNOWN` 扫描，`playbackErrorMessage` 先判 `EncodingError`；旧代码 2 条单测红（ERROR:/AUDIO_ERROR: 被误归通用读取失败、EncodingError 被覆盖）→ 修后绿，既有 ELOOP/ENOSPC/UNKNOWN 与 decode 路径 EACCES 回归保留。**MFO-03（先红后绿）** `PanelState` 增 `previewOwner`，`run('preview')` 绑定产生 URL 的句柄，`file-panel.tsx` 仅当 owner===当前 file 才渲染原生预览；旧代码面板单测红（owner undefined）、真实浏览器 iOS 模拟首帧 raf1 红（`["关闭预览","使用其他应用打开"]` 配新文件名）→ 修后绿。**MFO-04（先红后夹具改动转绿）** 浏览器夹具增 revision/urlRevision/releasedUrls 与 `changeFile`，`changed` 后新 revision `file.url()` 释放旧对象 URL 并生成新 blob；旧夹具红（`changeFile is not a function`）→ 修后小 PDF 正向刷新用例绿。既有 node 单测 975/975、UI 结构 9/9、真实浏览器 28/28；UI 结构原“批准触发 useFileUrl”断言按新契约改为“批准触发一次 file.url() 且从不挂 useFileUrl hook”，安全断言保留。证据 `artifacts/self-check-204/fix-224b/paseo-mobile-file-open/`（不入 Git）。

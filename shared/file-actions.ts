@@ -119,12 +119,25 @@ const FS_ERROR_MESSAGES: Readonly<Record<string, string>> = {
 };
 const FS_GENERIC_MESSAGE = '读取文件失败，请稍后重试或使用其他应用打开。';
 /**
- * 224-B / MFO-02: only explicit real filesystem errno names (plus the literal
- * `UNKNOWN` sentinel) classify as filesystem failures. Generic uppercase labels that
- * merely look like a code (`ERROR:`, `AUDIO_ERROR:`, `EVENT:`, `EXCEPTION:`, ...) are
- * ordinary unknown errors and keep their reason. The nine codes with dedicated
- * friendly guidance are the keys of FS_ERROR_MESSAGES; the remaining real libuv/POSIX
- * filesystem errno names keep the generic Chinese read-failure guidance.
+ * 224-B / MFO-02 + 228-B / MFO-1: only explicit real filesystem errno names (plus the
+ * literal `UNKNOWN` sentinel) classify as filesystem failures. Generic uppercase labels
+ * that merely look like a code (`ERROR:`, `AUDIO_ERROR:`, `EVENT:`, `EXCEPTION:`, ...)
+ * are ordinary unknown errors and keep their reason; the explicit whitelist is used,
+ * never a broad `E[A-Z]+:` regex. The nine codes with dedicated friendly guidance are
+ * the keys of FS_ERROR_MESSAGES; the remaining real libuv/POSIX filesystem errno names
+ * keep the generic Chinese read-failure guidance.
+ *
+ * 228-B / MFO-1 completion: the generic set now covers every libuv/POSIX errno that a
+ * real READ path (open/read/stat/readdir/realpath/close/fsync, local, removable, NFS/
+ * network or special-file) can surface: ESTALE/EREMOTEIO/EREMOTE/EUCLEAN/EBADMSG
+ * (stale or corrupted remote filesystems), ENOMEDIUM/EMEDIUMTYPE (no/wrong medium),
+ * ENXIO (Unix socket/special device), ENODATA/ENOATTR (no xattr), ENOBUFS/EWOULDBLOCK
+ * (resource pressure/non-blocking), EMLINK/ENOLCK/ENOLINK/EMULTIHOP (link/lock/remote),
+ * ETXTBSY (busy executable), ERANGE/ENOTTY/EILSEQ/EPROTO/EDEADLOCK (alias of EDEADLK).
+ * Socket-only, IPC-only, DNS/EAI, process-control and math errno are intentionally NOT
+ * included: they are not filesystem read failures and must stay ordinary reasons.
+ * A thrown `Error` whose typed `.code` is one of these known errno names (or UNKNOWN) is
+ * recognised as the auxiliary classification signal when the message has no code prefix.
  */
 const FS_GENERIC_ERRNO_CODES = new Set<string>([
   ...Object.keys(FS_ERROR_MESSAGES),
@@ -132,6 +145,10 @@ const FS_GENERIC_ERRNO_CODES = new Set<string>([
   'ENAMETOOLONG', 'ENOMEM', 'ENOSPC', 'ENOTEMPTY', 'ENOSYS', 'EOVERFLOW', 'EPIPE',
   'ESPIPE', 'EROFS', 'EXDEV', 'EDEADLK', 'ENODEV', 'ENOTSUP', 'EOPNOTSUPP',
   'ETIMEDOUT', 'ECANCELED', 'EDQUOT', 'ENOATTR',
+  // 228-B MFO-1 additions: libuv/POSIX read-path storage/remote/device/special-file errno.
+  'ESTALE', 'EREMOTEIO', 'ENOMEDIUM', 'EMEDIUMTYPE', 'ENXIO', 'ENODATA', 'ENOBUFS',
+  'EWOULDBLOCK', 'EMLINK', 'ENOLCK', 'ENOLINK', 'EMULTIHOP', 'EREMOTE', 'ETXTBSY',
+  'EBADMSG', 'EUCLEAN', 'ERANGE', 'ENOTTY', 'EILSEQ', 'EPROTO', 'EDEADLOCK',
 ]);
 const FS_CODE_CANDIDATE_RE = /(?:^|[^A-Za-z0-9_])([A-Z][A-Z0-9_]*):/g;
 
@@ -144,6 +161,20 @@ function fsErrorCode(raw: string): string | null {
     const code = match[1]!;
     if (code === 'UNKNOWN' || FS_GENERIC_ERRNO_CODES.has(code)) return code;
   }
+}
+
+/**
+ * Auxiliary signal from a thrown Error's typed `.code`: only names on the SAME explicit
+ * whitelist (or the UNKNOWN sentinel) count. Arbitrary non-fs codes such as ERROR,
+ * AUDIO_ERROR, EVENT, ERR_INVALID_ARG_TYPE or EZZZ are ignored.
+ */
+function fsErrorCodeFromError(error: unknown): string | null {
+  if (error === null || (typeof error !== 'object' && typeof error !== 'function')) return null;
+  const rawCode = (error as { code?: unknown }).code;
+  if (typeof rawCode !== 'string') return null;
+  const code = rawCode.trim();
+  if (code === 'UNKNOWN' || FS_GENERIC_ERRNO_CODES.has(code)) return code;
+  return null;
 }
 
 /**
@@ -176,8 +207,9 @@ function hasAbsolutePath(text: string): boolean {
   return redactPaths(text, { mode: 'all', placeholder: '', homePlaceholder: '' }) !== text;
 }
 
-function fsErrorMessage(raw: string): string | null {
-  const code = fsErrorCode(raw);
+function fsErrorMessage(raw: string, errorCode: string | null = null): string | null {
+  // A specific errno named in the message wins; the typed Error.code is the fallback.
+  const code = fsErrorCode(raw) ?? errorCode;
   if (code === null) return null;
   return Object.hasOwn(FS_ERROR_MESSAGES, code) ? FS_ERROR_MESSAGES[code]! : FS_GENERIC_MESSAGE;
 }
@@ -205,7 +237,7 @@ export function sanitizeUiErrorMessage(error: unknown, maxChars: number = MAX_UI
       if (pattern.test(raw)) { mapped = chinese; break; }
     }
   }
-  if (mapped === null) mapped = fsErrorMessage(raw);
+  if (mapped === null) mapped = fsErrorMessage(raw, fsErrorCodeFromError(error));
   let text: string;
   if (mapped !== null) {
     text = mapped;
@@ -244,10 +276,10 @@ export function playbackErrorMessage(error: unknown): string {
   // classification, so an EACCES whose FILE NAME contains "decode" is never misreported
   // as a decode failure. Generic ALL-CAPS labels are not filesystem errors.
   if (name === 'EncodingError') return '当前设备无法解码此音频，请使用其他应用打开。';
-  const fsLike = fsErrorCode(raw) !== null || hasAbsolutePath(raw);
+  const fsLike = fsErrorCode(raw) !== null || fsErrorCodeFromError(error) !== null || hasAbsolutePath(raw);
   if (!fsLike && /decode/i.test(raw)) return '当前设备无法解码此音频，请使用其他应用打开。';
   if (raw.startsWith('Audio must')) return '音频数据无效，无法试听。';
-  return sanitizeUiErrorMessage(raw);
+  return sanitizeUiErrorMessage(error);
 }
 
 export type PreviewKind='video'|'pdf'|'image'|'document';

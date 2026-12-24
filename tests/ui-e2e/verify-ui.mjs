@@ -256,6 +256,36 @@ try {
     }
   });
 
+  // 228-B MFO-1: newly whitelisted libuv/POSIX read-path errno (ESTALE stalenetwork
+  // handle, EWOULDBLOCK, EUCLEAN) must reach the real panel as the generic Chinese
+  // read-failure guidance — never raw English and never the device-decode notice,
+  // even when the message contains "decode" without any absolute path.
+  await test('228-B MFO-1 桌面宽屏：真实 ESTALE/EWOULDBLOCK 等新 errno 读取错误（无路径、消息含 decode）渲染通用读取失败中文而非解码失败', async () => {
+    for (const [code, detail] of [
+      ['ESTALE', 'stale file handle while reading decode helper output'],
+      ['EWOULDBLOCK', 'resource temporarily unavailable, failed to decode audio frame'],
+      ['EUCLEAN', 'structure needs cleaning during decode.mp3 playback'],
+    ]) {
+      await page.evaluate(({ code, detail }) => {
+        window.fixture.switchFile('/w/song.mp3');
+        window.fixture.failNextRead('/w/song.mp3', `${code}: ${detail}`);
+      }, { code, detail });
+      await page.waitForSelector('[role="button"][aria-label="在 Paseo 内试听"]');
+      await pressButton('在 Paseo 内试听');
+      const generic = '读取文件失败，请稍后重试或使用其他应用打开。';
+      await page.waitForFunction((expected) => (document.getElementById('root').textContent ?? '').includes(expected), generic);
+      const rect = await readFailurePixels('读取文件失败，请稍后重试');
+      assert.ok(rect && rect.height > 0 && rect.width > 0, `${code} generic read-failure pixels: ${JSON.stringify(rect)}`);
+      const bodyText = await page.evaluate(() => document.getElementById('root').textContent ?? '');
+      for (const marker of ['读取文件失败', '请稍后重试或使用其他应用打开']) {
+        assert.ok(bodyText.includes(marker), `${code}: panel keeps ${marker}: ${bodyText}`);
+      }
+      for (const forbidden of [code, detail, '无法解码', '当前设备无法解码', '操作失败：']) {
+        assert.ok(!bodyText.includes(forbidden), `${code}: panel must not show ${forbidden}: ${bodyText}`);
+      }
+    }
+  });
+
   await test('MFO-R47-01 R1 桌面宽屏：无引号含空格私有路径试听出口整体脱敏（主控实测原文形状）', async () => {
     await page.evaluate(() => {
       window.fixture.switchFile('/w/song.mp3');

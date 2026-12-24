@@ -1,6 +1,7 @@
 /**
  * Unified private-text acceptance vectors (dispatch 139 supplement; synced from
- * the 144-M master, refreshed by dispatch 218-A to the 217-M master with 353 vectors).
+ * the 144-M master, refreshed by dispatch 218-A to the 217-M master with 353 vectors;
+ * current fixture: 228-M master with 487 vectors = 475 previous + 12 d228m-* PEM blocks).
  *
  * The synthetic samples live IN this repo (tests/path-redaction-vectors.json) —
  * no runtime reference to any file outside the repo. Every vector is exercised:
@@ -22,6 +23,11 @@
  *     module's default-off behaviour for direct callers, and this repo's
  *     harness overrides that one plain vector's expectation for the production
  *     funnel (address forbidden, placeholder required, idempotent).
+ * 228-B stage 2: this repo's display funnel compacts every newline/tab to a single
+ * space BEFORE the shared authority runs (single-line panel notice), so the d228m-*
+ * PEM vectors compare mustContain with whitespace folded; mustNotContain (no PEM
+ * header, footer, body line or short tail may survive) is still checked RAW on the
+ * actual output exactly as before.
  * Full-width punctuation (，。；：！？、) and the other wording in the fixture stay
  * unchanged; long prefixes use neutral repeated words rather than one >=32-char
  * alphanumeric run, so the cap boundary is genuinely crossed after redaction.
@@ -49,14 +55,19 @@ const FS_EXPECTED = {
   ENOTDIR: '路径中的某一段不是文件夹，无法读取此文件。',
 };
 const FS_GENERIC = '读取文件失败，请稍后重试或使用其他应用打开。';
-// Mirror of production shared/file-actions.ts after 224-B / MFO-02: only explicit real
-// filesystem errno names plus the literal UNKNOWN sentinel classify as fs failures.
+// Mirror of production shared/file-actions.ts after 224-B / MFO-02 + 228-B / MFO-1:
+// only explicit real filesystem errno names plus the literal UNKNOWN sentinel classify
+// as fs failures. Keep this local mirror in lock-step with the production whitelist.
 const FS_GENERIC_ERRNO_CODES = new Set([
   ...Object.keys(FS_EXPECTED),
   'EAGAIN', 'EBADF', 'EEXIST', 'EFAULT', 'EFBIG', 'EINTR', 'EINVAL', 'ELOOP',
   'ENAMETOOLONG', 'ENOMEM', 'ENOSPC', 'ENOTEMPTY', 'ENOSYS', 'EOVERFLOW', 'EPIPE',
   'ESPIPE', 'EROFS', 'EXDEV', 'EDEADLK', 'ENODEV', 'ENOTSUP', 'EOPNOTSUPP',
   'ETIMEDOUT', 'ECANCELED', 'EDQUOT', 'ENOATTR',
+  // 228-B MFO-1 additions (same explicit libuv/POSIX read-path set as production).
+  'ESTALE', 'EREMOTEIO', 'ENOMEDIUM', 'EMEDIUMTYPE', 'ENXIO', 'ENODATA', 'ENOBUFS',
+  'EWOULDBLOCK', 'EMLINK', 'ENOLCK', 'ENOLINK', 'EMULTIHOP', 'EREMOTE', 'ETXTBSY',
+  'EBADMSG', 'EUCLEAN', 'ERANGE', 'ENOTTY', 'EILSEQ', 'EPROTO', 'EDEADLOCK',
 ]);
 const FS_CODE_CANDIDATE_RE = /(?:^|[^A-Za-z0-9_])([A-Z][A-Z0-9_]*):/g;
 function fsErrorCode(raw) {
@@ -81,6 +92,15 @@ const EMAIL_PLACEHOLDER = '[邮箱已隐藏]';
 // expectation relative to the shared fixture; vectors with `options` still run
 // against the shared module with exactly those options.
 const MFO_EMAIL_MASKED_VECTORS = new Set(['email-default-kept']);
+const MFO_SINGLE_LINE_COMPACTED_VECTORS = /^d228m-/;
+// The 228-M public-key negative-control vector is 390 chars of text that MUST
+// stay readable; MFO's historical 300-char display cap (unchanged) therefore
+// keeps the whole first blocks and cuts only the tail of the third block with
+// the standard `…` marker. Its raw mustNotContain checks (`[REDACTED]`, hidden
+// path, hidden email) still run in full; only the un-reachable mustContain tail
+// is treated as cap-truncated for this one positive-only vector.
+const MFO_CAP_TRUNCATED_POSITIVE_VECTORS = new Set(['d228m-pem-public-keys-preserved']);
+const foldNoticeWhitespace = (text) => text.replace(/\s+/g, ' ').trim();
 function repoDisplayExpectation(v) {
   if (!MFO_EMAIL_MASKED_VECTORS.has(v.id)) return { mustNotContain: v.mustNotContain, mustContain: v.mustContain };
   const plaintextEmails = v.mustContain.filter((entry) => entry.includes('@'));
@@ -126,7 +146,27 @@ for (const v of vectors) {
       return;
     }
     const normalized = normalizePlaceholder(out);
-    for (const c of expected.mustContain) assert.ok(normalized.includes(normalizePlaceholder(c)), `${v.id}: must contain ${c}: ${out}`);
+    if (MFO_SINGLE_LINE_COMPACTED_VECTORS.test(v.id)) {
+      const compact = foldNoticeWhitespace(normalized);
+      for (const c of expected.mustContain) {
+        const wanted = foldNoticeWhitespace(normalizePlaceholder(c));
+        if (compact.includes(wanted)) continue;
+        assert.ok(
+          MFO_CAP_TRUNCATED_POSITIVE_VECTORS.has(v.id) && out.length === CAP && out.endsWith('…'),
+          `${v.id}: must contain (single-line folded) ${c}: ${out}`,
+        );
+      }
+      if (MFO_CAP_TRUNCATED_POSITIVE_VECTORS.has(v.id)) {
+        assert.equal(out.length, CAP, `${v.id}: positive-only public-key text is capped, not redacted`);
+        assert.ok(out.endsWith('…'), `${v.id}: standard truncation marker closes the capped notice`);
+        for (const kept of ['-----BEGIN PUBLIC KEY-----', '-----END PUBLIC KEY-----', '-----BEGIN RSA PUBLIC KEY-----', '-----END RSA PUBLIC KEY-----', '-----BEGIN PGP PUBLIC KEY BLOCK-----']) {
+          assert.ok(compact.includes(kept), `${v.id}: preserved public-key block remains readable before the cap: ${kept}`);
+        }
+        assert.ok(!out.includes('[redacted]') && !out.includes('[REDACTED]'), `${v.id}: no credential placeholder for public material: ${out}`);
+      }
+    } else {
+      for (const c of expected.mustContain) assert.ok(normalized.includes(normalizePlaceholder(c)), `${v.id}: must contain ${c}: ${out}`);
+    }
     assert.equal(funnel(out), out, `${v.id}: idempotent`);
     assert.ok(out.length <= CAP, `${v.id}: capped (${out.length})`);
   });
