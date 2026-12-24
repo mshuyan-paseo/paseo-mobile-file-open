@@ -13,13 +13,14 @@ import { playbackErrorMessage, sanitizeUiErrorMessage } from '../shared/file-act
 
 const MASKED = '[邮箱已隐藏]';
 const CASES = [
-  ['SMTP rejected alice@example.com-please', `操作失败：SMTP rejected ${MASKED}-please`],
-  ['SMTP rejected alice@example.com-please.', `操作失败：SMTP rejected ${MASKED}-please.`],
-  ['user@example.com-oncall', `操作失败：${MASKED}-oncall`],
-  ['alice@example.com-2fa', `操作失败：${MASKED}-2fa`],
-  ['contact alice@example.com--retry', `操作失败：contact ${MASKED}--retry`],
+  // 229-1 U1 closed delimiters: "-" and "." are not stops and are swallowed with the span.
+  ['SMTP rejected alice@example.com-please', `操作失败：SMTP rejected ${MASKED}`],
+  ['SMTP rejected alice@example.com-please.', `操作失败：SMTP rejected ${MASKED}`],
+  ['user@example.com-oncall', `操作失败：${MASKED}`],
+  ['alice@example.com-2fa', `操作失败：${MASKED}`],
+  ['contact alice@example.com--retry', `操作失败：contact ${MASKED}`],
   ['contact alice@example.中国 now', `操作失败：contact ${MASKED} now`],
-  ['联系 alice@example.中国失败', `联系 ${MASKED}失败`],
+  ['联系 alice@example.中国失败', `联系 ${MASKED}`],
   ['contact alice@sub.例子.公司 now', `操作失败：contact ${MASKED} now`],
   ['alice&bob@example.com', `操作失败：${MASKED}`],
   ['alice#tag@example.com', `操作失败：${MASKED}`],
@@ -46,25 +47,25 @@ test('218-A (217-M master): MFO display funnel masks hyphen/IDN/atext/quoted ema
 test('218-A (217-M master): MFO playback unknown-error fallback uses the same master and keeps assets/semver readable', () => {
   assert.equal(
     playbackErrorMessage(new Error('AudioContext unavailable: user alice@example.com-please denied')),
-    `操作失败：AudioContext unavailable: user ${MASKED}-please denied`,
+    `操作失败：AudioContext unavailable: user ${MASKED} denied`,
   );
   assert.equal(
     playbackErrorMessage(new Error('AudioContext unavailable: user "alice ops"@example.com denied')),
     `操作失败：AudioContext unavailable: user ${MASKED} denied`,
   );
-  for (const raw of [
-    'Cannot decode icon@2x.webp or sprite@3x.png',
-    'Cannot resolve package left-pad@1.3.0-rc from registry',
-  ]) {
-    const out = sanitizeUiErrorMessage(raw);
-    assert.ok(out.includes(raw), `must keep readable: ${raw} -> ${out}`);
-    assert.ok(!out.includes(MASKED), `must not mis-mask: ${raw} -> ${out}`);
-  }
+  // 229-1 U2: asset multipliers are masked; exact P2 package coordinates stay readable.
+  const assetOut = sanitizeUiErrorMessage('Cannot decode icon@2x.webp or sprite@3x.png');
+  assert.equal(assetOut, `操作失败：Cannot decode ${MASKED} or ${MASKED}`);
+  assert.ok(!assetOut.includes('icon') && !assetOut.includes('sprite') && !assetOut.includes('@2x'));
+  const pkg = 'Cannot resolve package left-pad@1.3.0-rc from registry';
+  assert.equal(sanitizeUiErrorMessage(pkg), `操作失败：${pkg}`, 'exact P2 package coordinate remains readable');
+  assert.ok(!sanitizeUiErrorMessage(pkg).includes(MASKED));
 });
 
-test('218-A/228-M: MFO vector fixture carries 487 entries including the 217-M, 224-M and 228-M regressions', () => {
+test('218-A/228-M/229-1: MFO vector fixture carries 560 entries (487 baseline + 73 d229-* including U1, P2 and U5)', () => {
   const fixture = JSON.parse(readFileSync(new URL('./path-redaction-vectors.json', import.meta.url), 'utf8'));
-  assert.equal(fixture.vectors.length, 487);
+  assert.equal(fixture.vectors.length, 560);
+  assert.equal(fixture.originalVectorCount, 487);
   for (const id of ['d217-email-hyphen-suffix-please', 'd217-email-idn-ascii-label-cn', 'd217-email-atext-ampersand', 'd217-email-quoted-local-ops']) {
     assert.ok(fixture.vectors.some((v) => v.id === id), `missing 217-M vector ${id}`);
   }
@@ -74,15 +75,18 @@ test('218-A/228-M: MFO vector fixture carries 487 entries including the 217-M, 2
   for (const id of ['d228m-pem-private-key-multiline-short-last-line', 'd228m-pem-unclosed-truncated-openssh-payload-tail-fail-closed', 'd228m-pem-certificate-preserved']) {
     assert.ok(fixture.vectors.some((v) => v.id === id), `missing 228-M vector ${id}`);
   }
+  for (const id of ['d229-u1-chinese-period-suffix', 'd229-u1-domain-literal-unclosed-to-line-end', 'd229-p2-keep-scoped-stable', 'd229-network-default-off']) {
+    assert.ok(fixture.vectors.some((v) => v.id === id), `missing 229-1 vector ${id}`);
+  }
 });
 
 test('220-M (444 vectors): MFO display and playback funnels mask quoted-@, domain-literal, Chinese-suffix and .mov exactly, keep clip@2x.mov readable', () => {
   const cases220M = [
     ['"alice@example.com"@example.org', `操作失败：${MASKED}`],
     ['user@[192.168.1.1]', `操作失败：${MASKED}`],
-    ['alice@example.网站优化', `操作失败：${MASKED}优化`],
+    ['alice@example.网站优化', `操作失败：${MASKED}`],
     ['alice@example.mov', `操作失败：${MASKED}`],
-    ['clip@2x.mov', '操作失败：clip@2x.mov'],
+    ['clip@2x.mov', `操作失败：${MASKED}`],
   ];
   for (const [raw, expected] of cases220M) {
     const display = sanitizeUiErrorMessage(raw);
@@ -92,8 +96,8 @@ test('220-M (444 vectors): MFO display and playback funnels mask quoted-@, domai
     assert.equal(playback, expected, `220-M playbackErrorMessage exact output for ${raw}`);
     assert.equal(playbackErrorMessage(playback), playback, `220-M playbackErrorMessage idempotent for ${raw}`);
   }
-  assert.ok(sanitizeUiErrorMessage('clip@2x.mov').endsWith('clip@2x.mov'));
-  assert.ok(!sanitizeUiErrorMessage('clip@2x.mov').includes(MASKED));
+  assert.ok(sanitizeUiErrorMessage('clip@2x.mov').includes(MASKED));
+  assert.ok(!sanitizeUiErrorMessage('clip@2x.mov').includes('clip'));
   for (const raw of ['"alice@example.com"@example.org', 'user@[192.168.1.1]', 'alice@example.网站优化', 'alice@example.mov']) {
     for (const out of [sanitizeUiErrorMessage(raw), playbackErrorMessage(new Error(raw))]) {
       for (const fragment of ['alice@', 'example.com', 'example.org', '192.168.1.1', 'example.网站', 'example.mov']) {

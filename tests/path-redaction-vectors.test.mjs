@@ -93,6 +93,13 @@ const EMAIL_PLACEHOLDER = '[邮箱已隐藏]';
 // against the shared module with exactly those options.
 const MFO_EMAIL_MASKED_VECTORS = new Set(['email-default-kept']);
 const MFO_SINGLE_LINE_COMPACTED_VECTORS = /^d228m-/;
+// 229-1 U1 physical-newline vectors: the shared master preserves newlines, while MFO is a
+// documented single-line panel notice funnel (folds CR/LF/TAB before redaction). Check the
+// master's exact multiline behavior first, then privacy/idempotence/cap through the real funnel.
+const MASTER_RAW_MULTILINE_229 = new Set([
+  'd229-u1-quote-unpaired-middle-line',
+  'd229-u1-domain-literal-unclosed-to-line-end',
+]);
 // The 228-M public-key negative-control vector is 390 chars of text that MUST
 // stay readable; MFO's historical 300-char display cap (unchanged) therefore
 // keeps the whole first blocks and cuts only the tail of the third block with
@@ -133,6 +140,17 @@ for (const v of vectors) {
       for (const f of v.mustNotContain) assert.ok(!out.includes(f), `${v.id}: must not contain ${f}: ${out}`);
       for (const c of v.mustContain) assert.ok(out.includes(c), `${v.id}: must contain ${c}: ${out}`);
       assert.equal(redactPrivateText(out, v.options), out, `${v.id}: idempotent with its options`);
+      return;
+    }
+    if (MASTER_RAW_MULTILINE_229.has(v.id)) {
+      const raw = redactPrivateText(v.input);
+      for (const f of v.mustNotContain) assert.ok(!raw.includes(f), `${v.id}: master must not contain ${f}: ${raw}`);
+      for (const c of v.mustContain) assert.ok(raw.includes(c), `${v.id}: master must contain ${c}: ${raw}`);
+      assert.equal(redactPrivateText(raw), raw, `${v.id}: master idempotent`);
+      const out = funnel(v.input);
+      for (const f of v.mustNotContain) assert.ok(!out.includes(f), `${v.id}: funnel must not contain ${f}: ${out}`);
+      assert.equal(funnel(out), out, `${v.id}: single-line funnel idempotent`);
+      assert.ok(out.length <= CAP, `${v.id}: funnel capped (${out.length})`);
       return;
     }
     const out = funnel(v.input);

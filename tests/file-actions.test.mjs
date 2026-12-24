@@ -549,7 +549,9 @@ test('MFO-01: sanitizeUiErrorMessage masks ordinary emails in unknown errors (pl
   // over-masking; normal URLs without an `@` and URL userinfo credentials are unchanged).
   assert.equal(
     sanitizeUiErrorMessage('GET https://tracker.example.com/click/alice+tag@example.org failed'),
-    '操作失败：GET https://[邮箱已隐藏] failed',
+    // 229-1 U1: ":" is a fixed left delimiter, so the colon before the old "//" span stays raw
+    // and the address-bearing path/authority after it is the masked span (category A2).
+    '操作失败：GET https:[邮箱已隐藏] failed',
   );
   // URL userinfo keeps the historical credential placeholder (`[redacted]`); the
   // full address never survives even when the username is a plus-tagged email.
@@ -637,22 +639,25 @@ test('EMAIL-01 (215-A): sanitizeUiErrorMessage masks sentence-final/dash/ellipsi
   const longLocal64 = `${'a'.repeat(64)}@example.com`;
   const longLabel = `alice@${'d'.repeat(40)}.example.com`;
   const cases = [
-    ['Upload failed for alice@example.com.', '操作失败：Upload failed for [邮箱已隐藏].'],
-    ['Upload failed for alice@example.com-', '操作失败：Upload failed for [邮箱已隐藏]-'],
-    ['Upload failed for alice@example.com...', '操作失败：Upload failed for [邮箱已隐藏]...'],
-    ['**alice@example.com.**', '操作失败：**[邮箱已隐藏].**'],
-    ['`alice@example.com.`', '操作失败：`[邮箱已隐藏].`'],
-    ['上传失败：alice@example.com.文件无法保存', '上传失败：[邮箱已隐藏].文件无法保存'],
-    ['联系 alice@example.com.谢谢', '联系 [邮箱已隐藏].谢谢'],
-    ['“alice@example.com.”', '操作失败：“[邮箱已隐藏].”'],
-    ['alice@example.com.— next', '操作失败：[邮箱已隐藏].— next'],
-    ["o'brien@example.com.", '操作失败：[邮箱已隐藏].'],
-    ['alice!@example.com.', '操作失败：[邮箱已隐藏].'],
-    [`contact ${longLocal}.`, '操作失败：contact [邮箱已隐藏].'],
-    [`contact ${longLocal64}.`, '操作失败：contact [邮箱已隐藏].'],
-    [`contact ${longLabel}.`, '操作失败：contact [邮箱已隐藏].'],
-    ['user@163.com.', '操作失败：[邮箱已隐藏].'],
-    ['first alice@example.com. second bob@example.org- done', '操作失败：first [邮箱已隐藏]. second [邮箱已隐藏]- done'],
+    // 229-1 U1 closed delimiters: ASCII "." "-" "*" "*" are not stops and are swallowed with
+    // the span; backtick is a RIGHT stop only; glued prose after "." is swallowed; Chinese
+    // curly quotes “ ” and the colon in 上传失败： remain outside. Privacy fragments below stay forbidden.
+    ['Upload failed for alice@example.com.', '操作失败：Upload failed for [邮箱已隐藏]'],
+    ['Upload failed for alice@example.com-', '操作失败：Upload failed for [邮箱已隐藏]'],
+    ['Upload failed for alice@example.com...', '操作失败：Upload failed for [邮箱已隐藏]'],
+    ['**alice@example.com.**', '操作失败：[邮箱已隐藏]'],
+    ['`alice@example.com.`', '操作失败：[邮箱已隐藏]`'],
+    ['上传失败：alice@example.com.文件无法保存', '上传失败：[邮箱已隐藏]'],
+    ['联系 alice@example.com.谢谢', '联系 [邮箱已隐藏]'],
+    ['“alice@example.com.”', '操作失败：“[邮箱已隐藏]”'],
+    ['alice@example.com.— next', '操作失败：[邮箱已隐藏] next'],
+    ["o'brien@example.com.", '操作失败：[邮箱已隐藏]'],
+    ['alice!@example.com.', '操作失败：[邮箱已隐藏]'],
+    [`contact ${longLocal}.`, '操作失败：contact [邮箱已隐藏]'],
+    [`contact ${longLocal64}.`, '操作失败：contact [邮箱已隐藏]'],
+    [`contact ${longLabel}.`, '操作失败：contact [邮箱已隐藏]'],
+    ['user@163.com.', '操作失败：[邮箱已隐藏]'],
+    ['first alice@example.com. second bob@example.org- done', '操作失败：first [邮箱已隐藏] second [邮箱已隐藏] done'],
   ];
   for (const [raw, expected] of cases) {
     const out = sanitizeUiErrorMessage(new Error(raw));
@@ -666,7 +671,7 @@ test('EMAIL-01 (215-A): sanitizeUiErrorMessage masks sentence-final/dash/ellipsi
   }
   assert.equal(
     playbackErrorMessage(new Error('AudioContext unavailable: user bob@example.org.')),
-    '操作失败：AudioContext unavailable: user [邮箱已隐藏].',
+    '操作失败：AudioContext unavailable: user [邮箱已隐藏]',
   );
 });
 
@@ -692,10 +697,19 @@ test('EMAIL-01 (215-A): sanitizeUiErrorMessage redacts before the 300-char cap a
   assert.equal(sanitizeUiErrorMessage(emphasized), emphasized);
 });
 
-test('EMAIL-01 (215-A): asset multipliers and semver package coordinates are not falsely masked as email', () => {
+test('EMAIL-01 (215-A) updated by 229-1 U2: asset multipliers are masked; exact P2 semver package coordinates remain readable', () => {
   for (const raw of [
     'Cannot decode icon@2x.webp or sprite@3x.png',
     'Cannot decode assets/icon@2x.png',
+  ]) {
+    const out = sanitizeUiErrorMessage(raw);
+    assert.equal(out, raw.startsWith('Cannot decode assets/') ? '操作失败：Cannot decode [邮箱已隐藏]' : '操作失败：Cannot decode [邮箱已隐藏] or [邮箱已隐藏]', `U2 masks asset multipliers: ${raw}`);
+    for (const rawToken of raw.split(' ').filter((part) => part.includes('@'))) {
+      assert.ok(!out.includes(rawToken), `asset token must not survive: ${rawToken}`);
+    }
+    assert.equal(sanitizeUiErrorMessage(out), out, `idempotent masked asset: ${raw}`);
+  }
+  for (const raw of [
     'Cannot resolve package left-pad@1.3.0-rc from registry',
     'mypkg@1.2.3-rc.1',
   ]) {

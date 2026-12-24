@@ -248,7 +248,10 @@ export function sanitizeUiErrorMessage(error: unknown, maxChars: number = MAX_UI
       .replace(/\s{2,}/g, ' ')
       .trim();
     if (!cleaned) cleaned = '操作失败，请稍后重试。';
-    else if (!localized) cleaned = `操作失败：${cleaned}`;
+    // 229-1: a leading Chinese word glued to a masked span may disappear, leaving a
+    // placeholder at the start. In that case add the generic Chinese explanation; the
+    // prefixed result starts Chinese on the next pass and is a fixed point.
+    else if (!localized || !/^[\u4e00-\u9fff]/.test(cleaned)) cleaned = `操作失败：${cleaned}`;
     text = cleaned;
   }
   // Final pass applies the shared strict cap (marker counted INSIDE maxChars).
