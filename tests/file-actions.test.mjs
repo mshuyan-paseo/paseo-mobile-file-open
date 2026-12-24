@@ -518,3 +518,107 @@ test('MFO-R47-01 R1: over-redaction never eats normal URLs, slash prose, MIME ty
   for (const f of ['私有 目录', 'C:\\', '.mp3', 'qqqq']) assert.ok(!out.includes(f), `no fragment across cap: ${f}`);
   assert.equal(sanitizeUiErrorMessage(out), out);
 });
+
+// ---------------------------------------------------------------------------
+// MFO-01 (dispatch 207-D, audit-205-c §2.1): the production display funnel must
+// mask ordinary email addresses in UNKNOWN frontend errors, not only URL
+// credentials. These tests call the exported production funnels directly; they
+// never pass redaction flags by hand. Expected order is unchanged: paths ->
+// credentials/URL query -> emails -> 300-char cap, and the funnel stays
+// idempotent on the already-localized result.
+// ---------------------------------------------------------------------------
+
+test('MFO-01: sanitizeUiErrorMessage masks ordinary emails in unknown errors (plain, plus-tag, URL-embedded, URL userinfo credential order)', () => {
+  assert.equal(
+    sanitizeUiErrorMessage(new Error('Upload failed for alice@example.com while saving screenshot.png')),
+    '操作失败：Upload failed for [邮箱已隐藏] while saving screenshot.png',
+  );
+  assert.equal(
+    sanitizeUiErrorMessage('TypeError: cannot read property of alice@example.com'),
+    '操作失败：TypeError: cannot read property of [邮箱已隐藏]',
+  );
+  // Plus-tagged local parts (RFC 5321 subaddressing) are one address and must vanish whole.
+  assert.equal(
+    sanitizeUiErrorMessage(new Error('contact alice+support@example.co.uk for help')),
+    '操作失败：contact [邮箱已隐藏] for help',
+  );
+  // An address embedded in a normal URL path is masked while the URL itself survives.
+  assert.equal(
+    sanitizeUiErrorMessage('GET https://tracker.example.com/click/alice+tag@example.org failed'),
+    '操作失败：GET https://tracker.example.com/click/[邮箱已隐藏] failed',
+  );
+  // URL userinfo keeps the historical credential placeholder (`[redacted]`); the
+  // full address never survives even when the username is a plus-tagged email.
+  assert.equal(
+    sanitizeUiErrorMessage('GET https://alice+tag@example.org/private failed'),
+    '操作失败：GET https://[redacted]@example.org/private failed',
+  );
+  // A Chinese-start error keeps its own wording (no doubled `操作失败：` prefix) and
+  // the masked result passes the second display pass unchanged.
+  const chineseRaw = '上传失败：alice@example.com 的文件无法保存';
+  const chinese = sanitizeUiErrorMessage(chineseRaw);
+  assert.equal(chinese, '上传失败：[邮箱已隐藏] 的文件无法保存');
+  assert.equal(sanitizeUiErrorMessage(chinese), chinese);
+  assert.equal(playbackErrorMessage(new Error(chineseRaw)), chinese);
+});
+
+test('MFO-01: playbackErrorMessage masks bob@example.org in an AudioContext unavailable prefixed fallback', () => {
+  const result = playbackErrorMessage(new Error('AudioContext unavailable: user bob@example.org denied'));
+  assert.equal(result, '操作失败：AudioContext unavailable: user [邮箱已隐藏] denied');
+  assert.ok(!result.includes('bob@example.org') && !result.includes('example.org'), `playback error leaked email: ${result}`);
+  assert.equal(sanitizeUiErrorMessage(result), result, 'second display pass is idempotent');
+  assert.equal(playbackErrorMessage(result), result, 'playback funnel is idempotent on its own output');
+});
+
+test('MFO-01: emails crossing the 300-char truncation boundary are redacted before cap with no fragments and idempotent', () => {
+  const prefix = '操作失败：';
+  // 288 neutral chars + 5-char prefix + 7-char placeholder = exactly 300. In the
+  // raw error the address starts at 288 and runs to 305, across the cap boundary;
+  // on the old funnel it leaked `alice@` (and the rest of the domain was cut).
+  const neutral = 'neutral '.repeat(36);
+  const boundary = sanitizeUiErrorMessage(neutral + 'alice@example.com');
+  assert.equal(boundary, prefix + neutral + '[邮箱已隐藏]');
+  assert.equal(boundary.length, 300, `expected exactly the 300-char cap, got ${boundary.length}`);
+  for (const fragment of ['alice', 'example.com', '@']) {
+    assert.ok(!boundary.includes(fragment), `no email fragment across the cap: ${fragment}: ${boundary}`);
+  }
+  assert.equal(sanitizeUiErrorMessage(boundary), boundary, 'idempotent at the cap boundary');
+
+  // The address begins so late that the placeholder itself falls beyond the cap:
+  // redaction happens first, so the truncated tail is neutral prose plus `…`,
+  // never a local part, domain fragment or bare `@`.
+  const over = sanitizeUiErrorMessage('neutral '.repeat(37) + 'bob@example.org');
+  assert.ok(over.length <= 300, `capped: ${over.length}`);
+  assert.ok(over.startsWith('操作失败：'), over);
+  for (const fragment of ['bob', 'example.org', 'example', '@']) {
+    assert.ok(!over.includes(fragment), `no email fragment past the cap: ${fragment}: ${over}`);
+  }
+  assert.equal(sanitizeUiErrorMessage(over), over, 'idempotent after truncation');
+
+  // A long local part is removed whole before truncation, with the reason kept.
+  const longLocal = sanitizeUiErrorMessage('neutral '.repeat(35) + 'alice.with.a.long.local.part@example.com denied');
+  assert.equal(longLocal, prefix + 'neutral '.repeat(35) + '[邮箱已隐藏] denied');
+  assert.ok(!longLocal.includes('alice') && !longLocal.includes('example.com'));
+  assert.equal(sanitizeUiErrorMessage(longLocal), longLocal);
+});
+
+test('MFO-01: email masking keeps existing normal URLs, MIME types and plugin Chinese intact', () => {
+  assert.equal(sanitizeUiErrorMessage('audio/mpeg'), '操作失败：audio/mpeg');
+  assert.equal(sanitizeUiErrorMessage('audio/mp4'), '操作失败：audio/mp4');
+  assert.equal(sanitizeUiErrorMessage('输入/输出 and/or audio/mpeg'), '输入/输出 and/or audio/mpeg');
+  assert.equal(
+    sanitizeUiErrorMessage('Fetch failed for https://example.com/a/b?sig=abc'),
+    '操作失败：Fetch failed for https://example.com/a/b?[redacted]',
+  );
+  assert.equal(
+    sanitizeUiErrorMessage('GET https://example.com/docs/audio.mp4'),
+    '操作失败：GET https://example.com/docs/audio.mp4',
+  );
+  for (const notice of [
+    '音频 12.00 MB，超过 10.00 MB 的应用内试听上限，请使用“其他应用打开”试听。',
+    '没有取得此设备上的预览文件，请重新打开后重试。',
+    '文件已被删除或移动。',
+  ]) {
+    assert.equal(sanitizeUiErrorMessage(notice), notice, `plugin Chinese untouched: ${notice}`);
+  }
+});

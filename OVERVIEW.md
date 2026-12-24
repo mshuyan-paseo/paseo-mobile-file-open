@@ -1,6 +1,6 @@
 # 文件打开与试听
 
-在文件面板中为视频、PDF、图片与 Office 类文档提供应用内预览，为常见音频提供应用内试听，并在 iOS 上通过系统分享“使用其他应用打开”。文件经已有连接传到本机缓存，无需公开下载地址。这是纯客户端插件：Paseo 只加载 `index.client.tsx`，不会为它启动服务端进程，提供文件的主机不需要任何额外设置。需要 Paseo 0.22.2 及以上（清单要求 `>=0.22.2`，派单 137-D 抬升的舰队统一底线；SDK 对齐 `0.22.3`，派单 152-A 精确升级，运行底线保持 `>=0.22.2`）。
+在文件面板中为视频、PDF、图片与 Office 类文档提供应用内预览，为常见音频提供应用内试听，并在 iOS 上通过系统分享“使用其他应用打开”。文件经已有连接传到本机缓存，无需公开下载地址。这是纯客户端插件：Paseo 只加载 `index.client.tsx`，不会为它启动服务端进程，提供文件的主机不需要任何额外设置。需要 Paseo 0.22.4 及以上（清单要求 `>=0.22.4`，舰队统一底线；SDK 对齐 `0.22.4`，精确版本固定）。
 
 WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听”，应用内直听上限 10 MB（超过时提示使用“其他应用打开”，避免把大文件整体经中继搬运并以 base64 驻留内存），实际播放取决于设备解码能力。音频输出在开始播放时才绑定，打开文件不会占用音频设备。网页端的浏览器要求播放由用户点击触发；若浏览器拒绝了播放，面板会提示再点一次。设备无法解码时会提示改用其他应用打开。
 
@@ -8,13 +8,19 @@ WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听
 
 文件在磁盘上变化时，正在进行的试听或系统分享不会被无关的保存打断。预览的处置分两种：**≤20 MB 自动加载的网页端 PDF 由宿主 `useFileUrl` 原位替换 URL**（SDK 契约原文 “A local URL of the file, replaced when it changes on disk”），预览**不收起**、画面随新内容刷新；**已手动批准的大 PDF 与原生客户端预览**则收起已打开或正在加载的画面，退回待加载状态。文件被删除或移动时，面板收起旧预览并提示“文件已被删除或移动”，不会留下失效的画面。
 
-读取失败时面板只显示友好中文提示：权限不足、文件被其他程序占用、文件不存在或已移动、传输中被修改、读取超时等常见情况都有对应的中文说明；其他未知错误会经共享私有文本脱敏模块 `shared/private-text-redaction.ts` 去掉私有绝对路径（含空格、撇号、`Program Files (x86)`、中文目录）、凭据（含引号/JSON 键值与 `PGPASSWORD=…` 等前缀键名）后再限长显示，并以“操作失败”开头，不会把英文原文或完整私有路径直接展示出来。
+读取失败时面板只显示友好中文提示：权限不足、文件被其他程序占用、文件不存在或已移动、传输中被修改、读取超时等常见情况都有对应的中文说明；其他未知错误会经共享私有文本脱敏模块 `shared/private-text-redaction.ts` 去掉私有绝对路径（含空格、撇号、`Program Files (x86)`、中文目录）、凭据（含引号/JSON 键值与 `PGPASSWORD=…` 等前缀键名）与普通邮箱（含带 `+` 标签、URL 内嵌及跨限长截断边界的地址，统一显示 `[邮箱已隐藏]`，URL userinfo 凭据仍显示 `[redacted]`）后再限长显示，并以“操作失败”开头，不会把英文原文、完整私有路径或邮箱地址直接展示出来。
 
 原生客户端（iOS、Android 等）可为 PDF、视频及 HEIC、TIFF、PSD 等图片选择“在 Paseo 内预览”，Office 类文档提供“尝试在 Paseo 内预览”，不保证每种文档都能显示。网页端（浏览器中的 Paseo）的文档框架只会初始化 PDF，因此只提供 PDF 预览按钮；视频、图片与 Office 文档请从文件菜单下载后用本机应用打开。面板内容较长时可滚动。
 
-文件面板只接管在当前平台确实能预览或试听的格式：网页端为常见音频与 PDF；原生客户端为常见音频、视频、PDF、Office 类文档及 HEIC、HEIF、TIFF、PSD 图片。清单底线 `>=0.22.2` 起宿主必供试听能力（`playAudio`），音频格式始终接管；旧版客户端的能力探测垫片已随底线升级移除。压缩包（zip、7z、rar、tar、gz）、电子书（epub、mobi）、WMA 以及 3D 模型与不透明二进制（blend、glb、gltf、stl、bin）在面板内没有任何可用操作，因此不再接管，这些文件交由 Paseo 自身的默认方式处理。
+文件面板只接管在当前平台确实能预览或试听的格式：网页端为常见音频与 PDF；原生客户端为常见音频、视频、PDF、Office 类文档及 HEIC、HEIF、TIFF、PSD 图片。清单底线 `>=0.22.4` 起宿主必供试听能力（`playAudio`），音频格式始终接管；旧版客户端的能力探测垫片已随底线升级移除。压缩包（zip、7z、rar、tar、gz）、电子书（epub、mobi）、WMA 以及 3D 模型与不透明二进制（blend、glb、gltf、stl、bin）在面板内没有任何可用操作，因此不再接管，这些文件交由 Paseo 自身的默认方式处理。
 
 原生 iOS 0.14.0 上的 MP4 预览已由用户实机确认画面、播放控件及播放正常。PDF、其他编码/格式以及网页端行为尚未逐项实机验证；不兼容时仍可外部打开。Windows 默认程序打开插件保持独立。
+
+### Unreleased
+
+- 派单 207-D（MFO-01 必修缺陷根治 + MFO-02 SDK/底线对齐；仅推 dev，版本号保持 `0.2.10`，不发版、不改 tag）：
+  - `MFO-01`：`shared/file-actions.ts` 的 `DISPLAY_REDACTION` 显式启用 `redactEmails: true`，邮箱占位 `[邮箱已隐藏]`。生产显示漏斗 `sanitizeUiErrorMessage`、试听未知错误兜底 `playbackErrorMessage`、以及面板 preview/share/audio 真实出口现统一遮蔽普通邮箱（含带 `+` 标签本地部如 `alice+tag@example.com`、URL 路径内嵌地址、`AudioContext unavailable: …` 前缀未知兜底）；保留既有路径 `[路径已隐藏]`、凭据 `[redacted]`、先脱敏后 300 字上限截断与幂等，正常 URL/MIME/插件中文不误伤。`REQUIREMENTS.md` REQ-01 纠正「邮箱默认关」旧口径为 SELF-CHECK 规则 4「普通邮箱一律遮蔽」并新增验收 4 与测试绑定；新增生产漏斗单测、真实面板出口单测、`verify:ui` 真实浏览器试听与 web PDF 未知错误像素/零泄漏回归；共享向量夹具保持与母版逐字节一致，向量测试仅对 `email-default-kept` 按本仓显示漏斗口径覆盖期望。
+  - `MFO-02`：`package.json` 的 `@getpaseo/plugin` 由精确 `0.22.3` 升 `0.22.4`，`package-lock.json` 重生成、`node_modules` 对齐 0.22.4；`paseo-plugin.json` 的 `requirements.paseo` 由 `>=0.22.2` 抬至 `>=0.22.4`；`sync-gates --apply --repos paseo-mobile-file-open` 同步门禁母版（`scripts/check-host-compile.mjs`、`scripts/check-docs.mjs`）。OVERVIEW/REQUIREMENTS 现时态 SDK 与底线、`index.client.tsx`/`shared/file-actions.ts` 及 UI 测试夹具的过期版本注释同步到 0.22.4；版本号保持 `0.2.10`，历史条目保留。
 
 ## v0.2.10（2026-12-23）
 

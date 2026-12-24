@@ -15,8 +15,13 @@
  *         compared after normalising that placeholder to the generic `[REDACTED]`.
  *   - vectors carrying explicit `options` target the shared module's optional
  *     modes (homeDirs / mode home / redactEmails), so they run against
- *     `redactPrivateText` with exactly those options; the repo display funnel
- *     deliberately does not turn on email masking.
+ *     `redactPrivateText` with exactly those options;
+ *   - MFO-01 (dispatch 207-D): the repo display funnel now ALWAYS opts into
+ *     email masking (`redactEmails: true`, `[邮箱已隐藏]`). The shared fixture
+ *     stays byte-identical to the master: `email-default-kept` pins the shared
+ *     module's default-off behaviour for direct callers, and this repo's
+ *     harness overrides that one plain vector's expectation for the production
+ *     funnel (address forbidden, placeholder required, idempotent).
  * Full-width punctuation (，。；：！？、) and the other wording in the fixture stay
  * unchanged; long prefixes use neutral repeated words rather than one >=32-char
  * alphanumeric run, so the cap boundary is genuinely crossed after redaction.
@@ -52,6 +57,20 @@ function fsMapped(raw) {
 }
 const normalizePlaceholder = (text) => text.replaceAll('[redacted]', '[REDACTED]');
 const sharedWithOptions = (input, options) => redactPrivateText(input, { ...options, maxLength: CAP, truncationMarker: '…' });
+const EMAIL_PLACEHOLDER = '[邮箱已隐藏]';
+// Plain vectors (no explicit shared options) run through the production display
+// funnel, which masks emails since MFO-01. Only `email-default-kept` changes
+// expectation relative to the shared fixture; vectors with `options` still run
+// against the shared module with exactly those options.
+const MFO_EMAIL_MASKED_VECTORS = new Set(['email-default-kept']);
+function repoDisplayExpectation(v) {
+  if (!MFO_EMAIL_MASKED_VECTORS.has(v.id)) return { mustNotContain: v.mustNotContain, mustContain: v.mustContain };
+  const plaintextEmails = v.mustContain.filter((entry) => entry.includes('@'));
+  return {
+    mustNotContain: [...v.mustNotContain, ...plaintextEmails],
+    mustContain: [...v.mustContain.filter((entry) => !entry.includes('@')), EMAIL_PLACEHOLDER],
+  };
+}
 
 // First absolute-path start offset (drive / UNC / file:// / POSIX), to size the prefix
 // so the path straddles the cap boundary. -1 when the sample has no path.
@@ -79,7 +98,8 @@ for (const v of vectors) {
       return;
     }
     const out = funnel(v.input);
-    for (const f of v.mustNotContain) assert.ok(!out.includes(f), `${v.id}: must not contain ${f}: ${out}`);
+    const expected = repoDisplayExpectation(v);
+    for (const f of expected.mustNotContain) assert.ok(!out.includes(f), `${v.id}: must not contain ${f}: ${out}`);
     const mapped = fsMapped(v.input);
     if (mapped !== null) {
       assert.equal(out, mapped, `${v.id}: repo fs mapping wins and the private payload is gone`);
@@ -88,7 +108,7 @@ for (const v of vectors) {
       return;
     }
     const normalized = normalizePlaceholder(out);
-    for (const c of v.mustContain) assert.ok(normalized.includes(normalizePlaceholder(c)), `${v.id}: must contain ${c}: ${out}`);
+    for (const c of expected.mustContain) assert.ok(normalized.includes(normalizePlaceholder(c)), `${v.id}: must contain ${c}: ${out}`);
     assert.equal(funnel(out), out, `${v.id}: idempotent`);
     assert.ok(out.length <= CAP, `${v.id}: capped (${out.length})`);
   });
@@ -96,7 +116,8 @@ for (const v of vectors) {
   test(`path-vector ${v.id}: long prefix crosses the ${CAP}-char boundary, no fragment leaks`, () => {
     const input = longPrefix(v.input) + v.input;
     const out = v.options ? sharedWithOptions(input, v.options) : funnel(input);
-    for (const f of v.mustNotContain) assert.ok(!out.includes(f), `${v.id}: long must not contain ${f}: ${out}`);
+    const forbidden = v.options ? v.mustNotContain : repoDisplayExpectation(v).mustNotContain;
+    for (const f of forbidden) assert.ok(!out.includes(f), `${v.id}: long must not contain ${f}: ${out}`);
     assert.ok(out.length <= CAP, `${v.id}: long capped (${out.length})`);
     const again = v.options ? sharedWithOptions(out, v.options) : funnel(out);
     assert.equal(again, out, `${v.id}: long idempotent`);

@@ -32,10 +32,11 @@ export function audioMime(extension: string): string | null {
 export const MAX_UI_ERROR_CHARS = 300;
 
 /**
- * Fixed English prose the 0.22.2 host throws on a NON-delete read / play / share
+ * Fixed English prose the current 0.22.4 host throws on a NON-delete read / play / share
  * failure, mapped to friendly Chinese (MFO-R46-01 dispatch 137-D; extended by
  * MFO-R47-01 dispatch 139). Verified first-hand in the real host (asar daemon +
- * `app-dist/_expo/static/js/web`); anchors: `artifacts/self-check-133/fix-139/host-probe*.log`.
+ * `app-dist/_expo/static/js/web`); original anchors: `artifacts/self-check-133/fix-139/host-probe*.log`
+ * (0.22.2), re-verified against the real 0.22.4 host by audit-205-c §1.3.
  * - `readFile` / `readFileConditional`: the defensive no-error-no-file branch throws
  *   `File unavailable.`. A daemon error is rethrown VERBATIM (`if(n.error)throw new
  *   Error(n.error)`), and the daemon's `getErrorMessage` returns `error.message`
@@ -120,18 +121,23 @@ const FS_GENERIC_MESSAGE = '读取文件失败，请稍后重试或使用其他�
 const FS_CODE_RE = /(?:^|[^A-Za-z])(E[A-Z]{2,}|UNKNOWN):/;
 
 /**
- * Display-side configuration of the shared private-text authority (dispatch 144-N).
- * The repo keeps its historical placeholder wording (`[路径已隐藏]` for every
- * absolute path, `[redacted]` for credentials) and its 300-char cap (`…`); all
- * path, credential and URL rules live in `shared/private-text-redaction.ts`.
+ * Display-side configuration of the shared private-text authority (dispatch 144-N,
+ * email masking enabled by MFO-01 dispatch 207-D). The repo keeps its historical
+ * placeholder wording (`[路径已隐藏]` for every absolute path, `[redacted]` for
+ * credentials) and its 300-char cap (`…`); ordinary emails are ALWAYS masked as
+ * `[邮箱已隐藏]` (SELF-CHECK rule 4). All path, credential, URL and email rules
+ * live in `shared/private-text-redaction.ts`.
  */
 const PATH_PLACEHOLDER = '[路径已隐藏]';
 const CREDENTIAL_PLACEHOLDER = '[redacted]';
+const EMAIL_PLACEHOLDER = '[邮箱已隐藏]';
 const DISPLAY_REDACTION = {
   mode: 'all',
   placeholder: PATH_PLACEHOLDER,
   homePlaceholder: PATH_PLACEHOLDER,
   credentialPlaceholder: CREDENTIAL_PLACEHOLDER,
+  redactEmails: true,
+  emailPlaceholder: EMAIL_PLACEHOLDER,
 } as const;
 
 /**
@@ -156,10 +162,11 @@ function fsErrorMessage(raw: string): string | null {
  * narrow file panel. Order (MFO-R47-01, rewired by dispatch 144-N): fixed host
  * prose → template patterns → Node fs code classification → unknown-text cleanup.
  * Those classification reads run on the RAW error before any redaction. Cleanup
- * is single-line, then delegates ALL path / credential / URL-query redaction and
- * the final strict cap to the shared private-text authority (redaction always
- * precedes truncation, so a path crossing the 300-char boundary cannot leak a
- * fragment). Unknown non-Chinese text gains the `操作失败：` prefix; already-
+ * is single-line, then delegates ALL path / credential / email / URL-query
+ * redaction and the final strict cap to the shared private-text authority
+ * (redaction always precedes truncation, so a path or email crossing the
+ * 300-char boundary cannot leak a fragment). Unknown non-Chinese text gains the
+ * `操作失败：` prefix; already-
  * localized text (the plugin's own Chinese notices, or a previous funnel pass)
  * passes through unchanged, which makes the double funnel call in file-panel.tsx
  * idempotent. Normal URLs, `audio/mpeg` and slash prose are never treated as paths.

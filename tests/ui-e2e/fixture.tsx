@@ -1,7 +1,7 @@
 /**
  * Real-browser fixture for paseo-mobile-file-open (dispatch 82-B2, G7).
  *
- * Renders the production FilePanel inside the faithful 0.22.2 PluginFilePanelHost
+ * Renders the production FilePanel inside the faithful 0.22.4 PluginFilePanelHost
  * bounded shell ({flex:1,minHeight:0}, testID plugin-file-panel-safe-area) at
  * desktop width AND a 420px narrow split. File handles implement the SDK
  * PluginFile contract (url/readBytes/watch); url() mints real blob: URLs so the
@@ -114,7 +114,7 @@ fixture.failNextPlayback = (message: string, name = "Error") => {
 };
 /**
  * MFO-R46-01 (dispatch 137-D) / MFO-R47-01 (dispatch 139): inject a non-delete read
- * failure. The 0.22.2 web bundle throws `new Error("File unavailable.")` only in the
+ * failure. The current 0.22.4 web bundle throws `new Error("File unavailable.")` only in the
  * defensive no-error-no-file branch; a daemon error is rethrown VERBATIM
  * (`if(n.error)throw new Error(n.error)`), and the daemon's getErrorMessage returns
  * error.message unchanged — so a real unreadable file surfaces the raw Node fs text

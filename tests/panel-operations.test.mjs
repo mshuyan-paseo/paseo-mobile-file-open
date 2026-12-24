@@ -617,3 +617,54 @@ test('D144-N: audio and preview exits hide spaced/apostrophe paths and a PGPASSW
   check(preview.state().error, 'preview exit');
   assertIdle(preview.state());
 });
+
+// ---------------------------------------------------------------------------
+// MFO-01 (dispatch 207-D, audit-205-c §2.1): ordinary email addresses in
+// unknown frontend errors must be masked at every real panel exit. The audio
+// path goes through playbackErrorMessage and the preview/share paths through
+// sanitizeUiErrorMessage; no test passes redaction options by hand.
+// ---------------------------------------------------------------------------
+
+test('MFO-01: preview, share and audio exits mask ordinary emails from unknown frontend errors', async () => {
+  const uploadRaw = 'Upload failed for alice@example.com while saving screenshot.png';
+  const uploadExpected = '操作失败：Upload failed for [邮箱已隐藏] while saving screenshot.png';
+  const check = (message, label) => {
+    assert.ok(message.includes('[邮箱已隐藏]'), `${label} shows the placeholder: ${message}`);
+    for (const forbidden of ['alice@example.com', 'alice@', 'bob@example.org', 'bob@', 'example.org', 'example.com']) {
+      assert.ok(!message.includes(forbidden), `${label} must not leak ${forbidden}: ${message}`);
+    }
+    assert.ok(message.length <= 300, `${label} stays capped: ${message.length}`);
+    assert.equal(sanitizeUiErrorMessage(message), message, `${label} is idempotent on the second display pass`);
+  };
+
+  // Preview exit: file.url() rejects with an unknown upload error -> sanitizeUiErrorMessage.
+  const preview = setup();
+  await preview.operations.run('preview', { ...preview.file, url: () => Promise.reject(new Error(uploadRaw)) });
+  assert.equal(preview.state().error, uploadExpected, 'preview exit');
+  check(preview.state().error, 'preview exit');
+  assertIdle(preview.state());
+
+  // Share exit: the same unknown error shape must be masked before sharing can start.
+  const share = setup();
+  await share.operations.run('share', { ...share.file, url: () => Promise.reject(new Error(uploadRaw)) });
+  assert.equal(share.state().error, uploadExpected, 'share exit');
+  check(share.state().error, 'share exit');
+  assertIdle(share.state());
+
+  // Audio readBytes exit -> playbackErrorMessage fallback -> sanitizeUiErrorMessage.
+  const read = setup();
+  await read.operations.run('audio', { ...read.file, readBytes: () => Promise.reject(new Error(uploadRaw)) });
+  assert.equal(read.state().error, uploadExpected, 'audio readBytes exit');
+  assert.equal(read.played.length, 0, 'nothing is played when the bytes cannot be read');
+  check(read.state().error, 'audio readBytes exit');
+  assertIdle(read.state());
+
+  // Audio playAudio exit: the prefixed AudioContext failure is an unknown fallback too.
+  const expectedPlayback = '操作失败：AudioContext unavailable: user [邮箱已隐藏] denied';
+  const play = setup({ playAudio: async () => { throw new Error('AudioContext unavailable: user bob@example.org denied'); } });
+  play.bytes.resolve(new Uint8Array([1]));
+  await play.operations.run('audio', play.file);
+  assert.equal(play.state().error, expectedPlayback, 'playAudio exit');
+  check(play.state().error, 'playAudio exit');
+  assertIdle(play.state());
+});

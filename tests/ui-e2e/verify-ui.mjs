@@ -1,7 +1,7 @@
 /**
  * verify:ui — paseo-mobile-file-open real-browser E2E gate (dispatch 82-B2, G7).
  *
- * Renders the production FilePanel inside the faithful 0.22.2 PluginFilePanelHost
+ * Renders the production FilePanel inside the faithful 0.22.4 PluginFilePanelHost
  * bounded shell ({flex:1,minHeight:0}) at desktop width AND a 420px narrow split.
  * Real trusted clicks drive the web PDF 20MB gate (zero useFileUrl before approval,
  * iframe pixels ≥220 after, close back to gate), disk-change/file-switch approval
@@ -290,6 +290,52 @@ try {
     for (const forbidden of ['Program Files', 'x86', 'Secret App', 'run.exe', "O'Brien", 'My Docs', 'annual report.txt', 'syntheticPGPASS123', 'C:\\']) {
       assert.ok(!bodyText.includes(forbidden), `the panel must not leak ${forbidden}: ${bodyText}`);
     }
+  });
+
+  // MFO-01 (dispatch 207-D, audit-205-c §2.1): ordinary emails in unknown frontend
+  // errors are masked by the production display funnel, never only in unit tests.
+  // Audio exit: prefixed AudioContext failure -> playbackErrorMessage fallback.
+  await test('MFO-01 桌面宽屏：未知试听错误中的普通邮箱真实渲染为 [邮箱已隐藏]，像素可见且零泄漏', async () => {
+    await page.evaluate(() => {
+      window.fixture.switchFile('/w/song.mp3');
+      window.fixture.failNextPlayback('AudioContext unavailable: user bob@example.org denied');
+    });
+    await page.waitForSelector('[role="button"][aria-label="在 Paseo 内试听"]');
+    await pressButton('在 Paseo 内试听');
+    await page.waitForFunction(() => (document.getElementById('root').textContent ?? '').includes('[邮箱已隐藏]'));
+    const expected = '操作失败：AudioContext unavailable: user [邮箱已隐藏] denied';
+    const rect = await readFailurePixels(expected);
+    assert.ok(rect && rect.height > 0 && rect.width > 0, `masked playback error pixels: ${JSON.stringify(rect)}`);
+    const bodyText = await page.evaluate(() => document.getElementById('root').textContent ?? '');
+    for (const marker of ['操作失败：AudioContext unavailable: user', '[邮箱已隐藏]', 'denied']) {
+      assert.ok(bodyText.includes(marker), `panel error keeps ${marker}: ${bodyText}`);
+    }
+    for (const forbidden of ['bob@example.org', 'bob@', 'example.org']) {
+      assert.ok(!bodyText.includes(forbidden), `the panel must not leak ${forbidden}: ${bodyText}`);
+    }
+  });
+
+  // PDF preview exit: useFileUrl error -> WebPdfPreview's sanitizeUiErrorMessage.
+  await test('MFO-01 桌面宽屏：web PDF 未知错误中的普通邮箱真实渲染为 [邮箱已隐藏]，原因保留且零泄漏', async () => {
+    await page.evaluate(() => {
+      window.fixture.files.get('/w/small.pdf').deleted = false;
+      window.fixture.failNextRead('/w/small.pdf', 'Upload failed for alice@example.com while saving screenshot.png');
+      window.fixture.switchFile('/w/small.pdf');
+    });
+    await page.waitForFunction(() => (document.getElementById('root').textContent ?? '').includes('[邮箱已隐藏]'));
+    const expected = '操作失败：Upload failed for [邮箱已隐藏] while saving screenshot.png';
+    const rect = await readFailurePixels(expected);
+    assert.ok(rect && rect.height > 0 && rect.width > 0, `masked PDF error pixels: ${JSON.stringify(rect)}`);
+    const bodyText = await page.evaluate(() => document.getElementById('root').textContent ?? '');
+    for (const marker of ['操作失败：Upload failed for', '[邮箱已隐藏]', 'screenshot.png']) {
+      assert.ok(bodyText.includes(marker), `panel error keeps ${marker}: ${bodyText}`);
+    }
+    for (const forbidden of ['alice@example.com', 'alice@', 'example.com']) {
+      assert.ok(!bodyText.includes(forbidden), `the panel must not leak ${forbidden}: ${bodyText}`);
+    }
+    // Restore the file the following mobile case relies on.
+    await page.evaluate(() => window.fixture.switchFile('/w/song.mp3'));
+    await page.waitForSelector('[role="button"][aria-label="在 Paseo 内试听"]');
   });
 
   await test('MFO-R47-01 390 宽移动端：web PDF 自动预览出口真实 EBUSY fs 错误中文可见且零路径泄漏', async () => {
