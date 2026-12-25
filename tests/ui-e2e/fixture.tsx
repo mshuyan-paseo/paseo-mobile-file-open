@@ -33,6 +33,7 @@ function makeFile(init: { path: string; name: string; extension: string; size: n
   const record: FileRecord = {
     ...init,
     bytes: init.bytes ?? (init.extension === "pdf" ? PDF_BYTES : AUDIO_BYTES),
+    modifiedAt: "2026-12-20T00:00:00Z",
     deleted: false,
     urlCalls: 0,
     watchers: new Set(),
@@ -47,9 +48,12 @@ function makeFile(init: { path: string; name: string; extension: string; size: n
     path: record.path,
     name: record.name,
     extension: record.extension,
-    size: record.size,
-    modifiedAt: "2026-12-20T00:00:00Z",
-    mimeType: record.mimeType,
+    // R108 / M4: faithful 0.22.4 FileHandle getters. The host replaces its latest
+    // stat before notifying watchers, so reading `file.size` inside a `changed`
+    // callback (or during the following render) yields the new on-disk size.
+    get size() { return record.size; },
+    get modifiedAt() { return record.modifiedAt; },
+    get mimeType() { return record.mimeType; },
     readText: async () => new TextDecoder().decode(record.bytes),
     readBytes: async () => {
       // Faithful to the SDK: a real PluginFileDeletedError INSTANCE, not a plain Error with the
@@ -104,6 +108,16 @@ const smallPdf = makeFile({ path: "/w/small.pdf", name: "small.pdf", extension: 
 const smallPdf2 = makeFile({ path: "/w/small2.pdf", name: "small2.pdf", extension: "pdf", size: 2048, mimeType: "application/pdf" });
 const probePdf = makeFile({ path: "/w/probe.pdf", name: "probe.pdf", extension: "pdf", size: 2048, mimeType: "application/pdf" });
 const probePdf2 = makeFile({ path: "/w/probe2.pdf", name: "probe2.pdf", extension: "pdf", size: 2048, mimeType: "application/pdf" });
+// R108 / M1: dedicated under-limit PDFs for threshold-crossing and refresh races.
+const growPdf = makeFile({ path: "/w/grow.pdf", name: "grow.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
+const growMobilePdf = makeFile({ path: "/w/grow390.pdf", name: "grow390.pdf", extension: "pdf", size: 2048, mimeType: "application/pdf" });
+const shrinkPdf = makeFile({ path: "/w/shrink.pdf", name: "shrink.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
+const inflightPdf = makeFile({ path: "/w/inflight.pdf", name: "inflight.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
+const switchPdf = makeFile({ path: "/w/switch-a.pdf", name: "switch-a.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
+const switchPdfB = makeFile({ path: "/w/switch-b.pdf", name: "switch-b.pdf", extension: "pdf", size: 2048, mimeType: "application/pdf" });
+const rapidPdf = makeFile({ path: "/w/rapid.pdf", name: "rapid.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
+// R108 / M4: a blob whose response Content-Type is not application/pdf must use sandbox="".
+const sandboxMismatchPdf = makeFile({ path: "/w/sandbox-mismatch.pdf", name: "sandbox-mismatch.pdf", extension: "pdf", size: 1024, mimeType: "text/plain" });
 const song = makeFile({ path: "/w/song.mp3", name: "song.mp3", extension: "mp3", size: 1024, mimeType: "audio/mpeg" });
 
 fixture.currentPath = bigPdf.file.path;
@@ -114,6 +128,14 @@ const fileHandles = new Map<string, any>([
   [smallPdf2.file.path, smallPdf2.file],
   [probePdf.file.path, probePdf.file],
   [probePdf2.file.path, probePdf2.file],
+  [growPdf.file.path, growPdf.file],
+  [growMobilePdf.file.path, growMobilePdf.file],
+  [shrinkPdf.file.path, shrinkPdf.file],
+  [inflightPdf.file.path, inflightPdf.file],
+  [switchPdf.file.path, switchPdf.file],
+  [switchPdfB.file.path, switchPdfB.file],
+  [rapidPdf.file.path, rapidPdf.file],
+  [sandboxMismatchPdf.file.path, sandboxMismatchPdf.file],
   [song.file.path, song.file],
 ]);
 function fileByPath(path: string) { return fileHandles.get(path); }
@@ -136,16 +158,23 @@ fixture.switchFile = (path: string) => { fixture.currentPath = path; bump(); };
 fixture.setPlatform = (os: "web" | "ios" | "android") => { fixture.platform = os; fixture.platformEmitter.emit(); bump(); };
 fixture.setCompact = (compact: boolean) => { fixture.compact = compact; bump(); };
 fixture.setPaneWidth = (px: number | null) => { fixture.paneWidth = px; bump(); };
-fixture.emitChanged = (path: string) => {
+/**
+ * R108 / M4: an external write changes the host stat BEFORE the change is announced
+ * (FileHandle.receive: this.stat = next -> setSnapshot -> notifyVersion -> emit).
+ * `nextSize` updates the cached metadata first; omitting it keeps the old size.
+ */
+fixture.emitChanged = (path: string, nextSize?: number) => {
   const record = fixture.files.get(path)!;
+  if (nextSize !== undefined) record.size = nextSize;
+  record.modifiedAt = new Date(Date.UTC(2026, 11, 25, 0, 0, record.revision + 1)).toISOString();
   record.revision += 1;
   for (const watcher of [...record.watchers]) watcher({ type: "changed" });
 };
-/** 224-B / MFO-04: replace the on-disk bytes (optional) and announce a new revision. */
-fixture.changeFile = (path: string, newBytes?: Uint8Array) => {
+/** 224-B / MFO-04 + R108 / M4: replace bytes and/or live size, then announce a new revision. */
+fixture.changeFile = (path: string, newBytes?: Uint8Array, nextSize?: number) => {
   const record = fixture.files.get(path)!;
   if (newBytes) record.bytes = newBytes;
-  fixture.emitChanged(path);
+  fixture.emitChanged(path, nextSize);
 };
 fixture.deleteFile = (path: string) => {
   const record = fixture.files.get(path)!;

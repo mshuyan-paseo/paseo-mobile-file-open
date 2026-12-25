@@ -7,10 +7,12 @@
  *  - PluginFilePanelHost (pane bundle module 6261): BottomSafeAreaInset with
  *    StyleSheet {container:{flex:1,minHeight:0}}, testID "plugin-file-panel-safe-area",
  *    wrapping the plugin surface — a BOUNDED panel, not an auto-height drawer.
- *  - DocumentFrame (web, module 2273): renders an iframe ONLY for blob: URLs;
- *    iframe {title:"Document preview", data-testid, src, referrerPolicy:no-referrer,
- *    style:{flex:1,minHeight:0,border:none,backgroundColor:white}}; PDF content-type
- *    resolves to no sandbox attribute. Non-blob URLs render nothing on web.
+ *  - DocumentFrame (web, modules 2278-2280): asynchronously fetches a blob: URL,
+ *    derives `sandbox` from the response content-type (`application/pdf` -> no
+ *    sandbox attribute, anything else -> sandbox=""), and renders the iframe only
+ *    after that read settles. Non-blob URLs render nothing on web. R108 / M4 makes
+ *    this double asynchronous and content-type faithful instead of rendering a
+ *    blob synchronously.
  *  - useFileUrl (SDK client/file.d.ts): resolves file.url() on mount, re-resolves on
  *    disk change, surfaces PluginFileDeletedError on deletion. Every resolution is
  *    counted here so a gated preview provably never touches the relay.
@@ -48,6 +50,7 @@ export type FileRecord = {
   name: string;
   extension: string;
   size: number;
+  modifiedAt: string;
   mimeType: string;
   bytes: Uint8Array;
   deleted: boolean;
@@ -220,15 +223,34 @@ export function useFileUrl(file: any) {
 // ---------------------------------------------------------------------------
 
 export function DocumentFrame({ url, testID }: { url: string; testID?: string }) {
-  // Host web contract: only blob: URLs render; PDF content-type → no sandbox.
-  if (!url.startsWith("blob:")) return null;
+  // 0.22.4 web DocumentFrame (renderer bundle module 2278-2280): an async fetch
+  // resolves the blob first; only its response Content-Type decides the sandbox.
+  const [resolved, setResolved] = useState<{ url: string; sandbox: string | null } | null>(null);
+  useEffect(() => {
+    if (!url.startsWith("blob:")) return;
+    const controller = new AbortController();
+    void fetch(url, { signal: controller.signal })
+      .then(async (response) => {
+        const contentType = response.headers.get("content-type");
+        const sandbox = contentType?.split(";")[0]?.trim().toLowerCase() === "application/pdf" ? null : "";
+        await response.body?.cancel();
+        if (!controller.signal.aborted) setResolved({ url, sandbox });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setResolved({ url, sandbox: "" });
+      });
+    return () => controller.abort();
+  }, [url]);
+  if (!url.startsWith("blob:") || resolved?.url !== url) return null;
+  const sandbox = resolved.sandbox ?? undefined;
   return (
     <iframe
       title="Document preview"
       data-testid={testID}
       src={url}
+      sandbox={sandbox}
       referrerPolicy="no-referrer"
-      style={{ flex: 1, minHeight: 0, border: "none", backgroundColor: "white", width: "100%" }}
+      style={{ flex: 1, minHeight: 0, border: "none", backgroundColor: "white" }}
     />
   );
 }

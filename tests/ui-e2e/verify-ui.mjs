@@ -2,9 +2,10 @@
  * verify:ui — paseo-mobile-file-open real-browser E2E gate (dispatch 82-B2, G7).
  *
  * Renders the production FilePanel inside the faithful 0.22.4 PluginFilePanelHost
- * bounded shell ({flex:1,minHeight:0}) at desktop width AND a 420px narrow split.
- * Real trusted clicks drive the web PDF 20MB gate (zero useFileUrl before approval,
- * iframe pixels ≥220 after, close back to gate), disk-change/file-switch approval
+ * bounded shell ({flex:1,minHeight:0}) at desktop width AND narrow/mobile widths.
+ * Real trusted clicks drive the web PDF 20MB gate (the plugin-owned R108 controller
+ * never mounts host useFileUrl and checks fresh file.size before any read; iframe
+ * pixels ≥220 after approval, close back to gate), disk-change/file-switch approval
  * resets, deletion's single Chinese inline notice, audio listen with real base64
  * playback, the Chinese playback-error mapping, and share-not-locked-by-listen.
  *
@@ -218,7 +219,7 @@ try {
     assert.ok(!bodyText.includes('File unavailable'), 'the host English prose must not reach the Chinese UI');
   });
 
-  await test('MFO-R46-01 web PDF 自动预览读取失败同样中文可见（useFileUrl 错误出口）', async () => {
+  await test('MFO-R46-01 web PDF 自动预览读取失败同样中文可见（插件自控刷新错误出口）', async () => {
     // The deletion case above left small.pdf deleted; this case is a file that EXISTS but cannot
     // be read, so restore it first (exactly like the large-PDF case restores big.pdf).
     await page.evaluate(() => {
@@ -348,7 +349,7 @@ try {
     }
   });
 
-  // PDF preview exit: useFileUrl error -> WebPdfPreview's sanitizeUiErrorMessage.
+  // PDF preview exit: the plugin-owned controller surfaces the read error -> sanitizeUiErrorMessage.
   await test('MFO-01 桌面宽屏：web PDF 未知错误中的普通邮箱真实渲染为 [邮箱已隐藏]，原因保留且零泄漏', async () => {
     await page.evaluate(() => {
       window.fixture.files.get('/w/small.pdf').deleted = false;
@@ -592,7 +593,7 @@ try {
     assert.ok(after.body.includes('MFO-04 refreshed version marker'), 'the new iframe blob serves the new file version bytes');
     assert.ok(after.released.includes(before.src), `the previous blob URL was released: ${JSON.stringify(after)}`);
     assert.ok(after.revoked.includes(before.src), `URL.revokeObjectURL was really called for the previous URL: ${JSON.stringify(after)}`);
-    assert.ok(after.calls > before.calls, 'the host useFileUrl reloaded through file.url() for the new revision');
+    assert.ok(after.calls > before.calls, 'the plugin-controlled refresh reloaded through file.url() for the new revision');
     await page.evaluate(() => { window.fixture.switchFile('/w/song.mp3'); });
     await page.waitForSelector('[role="button"][aria-label="在 Paseo 内试听"]');
   });
@@ -721,6 +722,358 @@ try {
     assert.equal(late.gate, 1, 'the panel stays at the manual-approval gate');
     assert.equal(late.urlCalls, 1, `the late result must not trigger another file.url() call: ${JSON.stringify(late)}`);
     assert.ok(!late.text.includes('关闭预览'), 'no stale preview controls appear');
+  });
+
+  // R108 / M1 (240-P): the plugin owns web PDF refresh. The real host updates
+  // `file.size` BEFORE notifying watchers, and the host useFileUrl watcher used to
+  // call file.url() synchronously on `changed`, re-reading a now >20MB file before
+  // React could unmount. These real-browser checks assert the replacement reads the
+  // fresh size first and performs ZERO new file.url() calls when crossing the gate.
+  await test('R108 M1 桌面宽屏：小 PDF 自动预览后外部写大，跨门限新增读取次数为 0，回到确认界面', async () => {
+    await page.evaluate(() => {
+      window.fixture.setPlatform('web');
+      window.fixture.setCompact(false);
+      window.fixture.setPaneWidth(null);
+      const record = window.fixture.files.get('/w/grow.pdf');
+      record.deleted = false;
+      record.size = 1024;
+      record.urlCalls = 0;
+      window.fixture.resetUrlCalls();
+      window.fixture.switchFile('/w/grow.pdf');
+    });
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    const initial = await page.evaluate(() => ({
+      urlCalls: window.fixture.files.get('/w/grow.pdf').urlCalls,
+      hookMounts: [...window.fixture.useFileUrlHookCalls],
+      sandbox: document.querySelector('iframe[data-testid="file-open-preview"]').getAttribute('sandbox'),
+    }));
+    assert.ok(initial.urlCalls >= 1, 'the under-limit PDF auto-loads through file.url()');
+    assert.equal(initial.sandbox, null, 'a real PDF response keeps the host DocumentFrame without a sandbox attribute');
+    // External writer grows the file beyond 20MB. FileHandle.receive sets stat first.
+    await page.evaluate(() => {
+      const record = window.fixture.files.get('/w/grow.pdf');
+      record.urlCalls = 0;
+      window.fixture.resetUrlCalls();
+      window.fixture.emitChanged('/w/grow.pdf', 20 * 1024 * 1024 + 1);
+    });
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    await page.waitForTimeout(180);
+    const crossed = await page.evaluate(() => ({
+      urlCalls: window.fixture.files.get('/w/grow.pdf').urlCalls,
+      fileUrlCalls: [...window.fixture.fileUrlCalls],
+      hookMounts: [...window.fixture.useFileUrlHookCalls],
+      iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+      text: document.getElementById('root').textContent ?? '',
+    }));
+    assert.equal(crossed.urlCalls, 0, `R108 M1: crossing the 20MB gate must add ZERO file.url() reads: ${JSON.stringify(crossed)}`);
+    assert.deepEqual(crossed.fileUrlCalls, [], 'no real file.url() invocation was made while crossing the gate');
+    assert.equal(crossed.iframes, 0, 'the old auto preview iframe is retired');
+    assert.ok(crossed.text.includes('grow.pdf'));
+    assert.ok(crossed.text.includes('自动预览上限'), 'the confirmation gate explanation is visible');
+    assert.deepEqual(initial.hookMounts, [], 'the plugin-controlled PDF path never mounts the auto-reloading host useFileUrl hook');
+    // Only the explicit confirmation may read the now-large file.
+    await pressButton('加载 PDF 预览');
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    const approved = await page.evaluate(() => {
+      const record = window.fixture.files.get('/w/grow.pdf');
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      const rect = iframe.getBoundingClientRect();
+      return {
+        urlCalls: record.urlCalls,
+        fileUrlCalls: [...window.fixture.fileUrlCalls],
+        sandbox: iframe.getAttribute('sandbox'),
+        height: rect.height,
+      };
+    });
+    assert.equal(approved.urlCalls, 1, 'one explicit click performs exactly one file.url() read');
+    assert.deepEqual(approved.fileUrlCalls, ['/w/grow.pdf']);
+    assert.equal(approved.sandbox, null);
+    assert.ok(approved.height >= 220, `approved PDF iframe pixels: ${JSON.stringify(approved)}`);
+    // A further external change after approval retires the preview without reading again.
+    await page.evaluate(() => {
+      const record = window.fixture.files.get('/w/grow.pdf');
+      record.urlCalls = 0;
+      window.fixture.resetUrlCalls();
+      window.fixture.emitChanged('/w/grow.pdf', 20 * 1024 * 1024 + 2);
+    });
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]', { state: 'detached' });
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    await page.waitForTimeout(180);
+    const afterApprovalChanged = await page.evaluate(() => ({
+      urlCalls: window.fixture.files.get('/w/grow.pdf').urlCalls,
+      fileUrlCalls: [...window.fixture.fileUrlCalls],
+      iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+    }));
+    assert.equal(afterApprovalChanged.urlCalls, 0, `a changed large PDF after approval must not be re-read: ${JSON.stringify(afterApprovalChanged)}`);
+    assert.deepEqual(afterApprovalChanged.fileUrlCalls, []);
+    assert.equal(afterApprovalChanged.iframes, 0);
+  });
+
+  await test('R108 M1 390 宽移动端：跨门限时读取次数为 0，门限按钮真实可见', async () => {
+    await page.evaluate(() => {
+      window.fixture.setPlatform('web');
+      window.fixture.setPaneWidth(390);
+      window.fixture.setCompact(true);
+      const record = window.fixture.files.get('/w/grow390.pdf');
+      record.deleted = false;
+      record.size = 2048;
+      record.urlCalls = 0;
+      window.fixture.resetUrlCalls();
+      window.fixture.switchFile('/w/grow390.pdf');
+    });
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    const initial = await page.evaluate(() => {
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      const rect = iframe.getBoundingClientRect();
+      return {
+        sandbox: iframe.getAttribute('sandbox'),
+        height: rect.height,
+        width: rect.width,
+        hookMounts: [...window.fixture.useFileUrlHookCalls],
+      };
+    });
+    assert.equal(initial.sandbox, null);
+    assert.ok(initial.height >= 220 && initial.width <= 390, `390px auto preview pixels: ${JSON.stringify(initial)}`);
+    await page.evaluate(() => {
+      const record = window.fixture.files.get('/w/grow390.pdf');
+      record.urlCalls = 0;
+      window.fixture.resetUrlCalls();
+      window.fixture.emitChanged('/w/grow390.pdf', 20 * 1024 * 1024 + 1);
+    });
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    await page.waitForTimeout(180);
+    const crossed = await page.evaluate(() => {
+      const bounds = document.querySelector('[data-pane-bounds]').getBoundingClientRect();
+      const gateEl = document.querySelector('[role="button"][aria-label="加载 PDF 预览"]');
+      const gate = gateEl.getBoundingClientRect();
+      return {
+        boundsWidth: bounds.width,
+        gate: { left: gate.left, width: gate.width, height: gate.height },
+        right: gate.right,
+        boundRight: bounds.right,
+        urlCalls: window.fixture.files.get('/w/grow390.pdf').urlCalls,
+        fileUrlCalls: [...window.fixture.fileUrlCalls],
+        hookMounts: [...window.fixture.useFileUrlHookCalls],
+        iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+        text: document.getElementById('root').textContent ?? '',
+      };
+    });
+    assert.equal(crossed.urlCalls, 0, `R108 M1 390px: crossing the 20MB gate must add ZERO file.url() reads: ${JSON.stringify(crossed)}`);
+    assert.deepEqual(crossed.fileUrlCalls, [], '390px crossing gate triggers no real file.url() invocation');
+    assert.equal(crossed.iframes, 0, '390px stale preview is retired');
+    assert.equal(crossed.boundsWidth, 390);
+    assert.ok(crossed.gate.height >= 52 && crossed.gate.left >= 0 && crossed.right <= crossed.boundRight + 1, `390px gate pixels: ${JSON.stringify(crossed)}`);
+    assert.ok(crossed.text.includes('grow390.pdf') && crossed.text.includes('自动预览上限'));
+    assert.deepEqual(initial.hookMounts, [], '390px plugin-controlled path never mounts host useFileUrl');
+    await page.evaluate(() => { window.fixture.setPaneWidth(null); window.fixture.setCompact(false); });
+  });
+
+  await test('R108 M1 超限后又变小：跨门限零读取，恢复 ≤20MB 后自动恢复预览', async () => {
+    await page.evaluate(() => {
+      window.fixture.setPlatform('web');
+      window.fixture.setCompact(false);
+      window.fixture.setPaneWidth(null);
+      const record = window.fixture.files.get('/w/shrink.pdf');
+      record.deleted = false;
+      record.size = 1024;
+      record.urlCalls = 0;
+      window.fixture.resetUrlCalls();
+      window.fixture.switchFile('/w/shrink.pdf');
+    });
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    await page.evaluate(() => {
+      const record = window.fixture.files.get('/w/shrink.pdf');
+      record.urlCalls = 0;
+      window.fixture.resetUrlCalls();
+      window.fixture.emitChanged('/w/shrink.pdf', 21 * 1024 * 1024);
+    });
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    await page.waitForTimeout(150);
+    const over = await page.evaluate(() => ({
+      urlCalls: window.fixture.files.get('/w/shrink.pdf').urlCalls,
+      iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+    }));
+    assert.equal(over.urlCalls, 0, `growing beyond the limit must not read: ${JSON.stringify(over)}`);
+    assert.equal(over.iframes, 0);
+    // Truncated externally back under the auto-preview threshold: no approval is inherited,
+    // but the now-small revision is eligible for the normal automatic preview again.
+    await page.evaluate(() => window.fixture.emitChanged('/w/shrink.pdf', 4096));
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    await page.waitForTimeout(120);
+    const shrunk = await page.evaluate(() => {
+      const record = window.fixture.files.get('/w/shrink.pdf');
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      const rect = iframe.getBoundingClientRect();
+      return {
+        urlCalls: record.urlCalls,
+        fileUrlCalls: [...window.fixture.fileUrlCalls],
+        iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+        gates: document.querySelectorAll('[role="button"][aria-label="加载 PDF 预览"]').length,
+        height: rect.height,
+        text: document.getElementById('root').textContent ?? '',
+      };
+    });
+    assert.equal(shrunk.urlCalls, 1, `shrinking back under the limit resumes automatic preview with one fresh read: ${JSON.stringify(shrunk)}`);
+    assert.deepEqual(shrunk.fileUrlCalls, ['/w/shrink.pdf']);
+    assert.equal(shrunk.iframes, 1);
+    assert.equal(shrunk.gates, 0);
+    assert.ok(shrunk.height >= 220);
+    assert.ok(shrunk.text.includes('4.0 KB'), 'the live size shown is the shrunk revision');
+  });
+
+  await test('R108 M1 连续快速变化：超限→变小→再超限只读取中间小版本一次，迟到结果不覆盖门限', async () => {
+    await page.evaluate(() => {
+      window.fixture.setPlatform('web');
+      window.fixture.setCompact(false);
+      window.fixture.setPaneWidth(null);
+      const record = window.fixture.files.get('/w/rapid.pdf');
+      record.deleted = false;
+      record.size = 1024;
+      record.urlCalls = 0;
+      window.fixture.resetUrlCalls();
+      window.fixture.switchFile('/w/rapid.pdf');
+    });
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    await page.evaluate(() => {
+      const record = window.fixture.files.get('/w/rapid.pdf');
+      record.urlCalls = 0;
+      window.fixture.resetUrlCalls();
+      const over = 20 * 1024 * 1024 + 1;
+      window.fixture.emitChanged('/w/rapid.pdf', over);
+      window.fixture.emitChanged('/w/rapid.pdf', 3072);
+      window.fixture.emitChanged('/w/rapid.pdf', over + 1);
+    });
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    await page.waitForTimeout(220);
+    const rapid = await page.evaluate(() => ({
+      urlCalls: window.fixture.files.get('/w/rapid.pdf').urlCalls,
+      fileUrlCalls: [...window.fixture.fileUrlCalls],
+      iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+      loading: document.querySelectorAll('[data-loading]').length,
+      gates: document.querySelectorAll('[role="button"][aria-label="加载 PDF 预览"]').length,
+      text: document.getElementById('root').textContent ?? '',
+    }));
+    assert.equal(rapid.urlCalls, 1, `only the intermediate small revision may start a read; over-limit changes start none: ${JSON.stringify(rapid)}`);
+    assert.deepEqual(rapid.fileUrlCalls, ['/w/rapid.pdf']);
+    assert.equal(rapid.iframes, 0, 'the late URL for the superseded small revision never becomes an iframe');
+    assert.equal(rapid.loading, 0);
+    assert.equal(rapid.gates, 1);
+    assert.ok(rapid.text.includes('rapid.pdf') && rapid.text.includes('自动预览上限'));
+  });
+
+  await test('R108 M1 读取中途变大：在途 URL 跨门限后零新增读取，迟到成功结果被丢弃并停留门限', async () => {
+    await page.evaluate(() => {
+      window.fixture.setPlatform('web');
+      window.fixture.setCompact(false);
+      window.fixture.setPaneWidth(null);
+      const record = window.fixture.files.get('/w/inflight.pdf');
+      record.deleted = false;
+      record.size = 1024;
+      record.urlCalls = 0;
+      window.fixture.resetUrlCalls();
+      window.fixture.holdNextUrl('/w/inflight.pdf');
+      window.fixture.switchFile('/w/inflight.pdf');
+    });
+    await page.waitForFunction(() => window.fixture.files.get('/w/inflight.pdf').urlCalls === 1);
+    assert.ok(await page.locator('[data-loading]').count() >= 1, 'the under-limit initial read is visibly in flight');
+    await page.evaluate(() => window.fixture.emitChanged('/w/inflight.pdf', 20 * 1024 * 1024 + 1));
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    const during = await page.evaluate(() => ({
+      urlCalls: window.fixture.files.get('/w/inflight.pdf').urlCalls,
+      fileUrlCalls: [...window.fixture.fileUrlCalls],
+      iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+    }));
+    assert.equal(during.urlCalls, 1, `the read already in flight before crossing is the only one; no new read may start: ${JSON.stringify(during)}`);
+    assert.deepEqual(during.fileUrlCalls, ['/w/inflight.pdf']);
+    assert.equal(during.iframes, 0);
+    await page.evaluate(() => window.fixture.releaseHeldUrl('/w/inflight.pdf'));
+    await page.waitForTimeout(260);
+    const late = await page.evaluate(() => ({
+      urlCalls: window.fixture.files.get('/w/inflight.pdf').urlCalls,
+      iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+      loading: document.querySelectorAll('[data-loading]').length,
+      gates: document.querySelectorAll('[role="button"][aria-label="加载 PDF 预览"]').length,
+      text: document.getElementById('root').textContent ?? '',
+    }));
+    assert.equal(late.urlCalls, 1, 'releasing the stale URL triggers no additional read');
+    assert.equal(late.iframes, 0, 'a URL that resolves after the file grew past 20MB is discarded');
+    assert.equal(late.loading, 0);
+    assert.equal(late.gates, 1);
+    assert.ok(late.text.includes('inflight.pdf') && !late.text.includes('关闭预览'));
+  });
+
+  await test('R108 M1 切换文件：旧文件迟到的 URL 不显示，也不触发或覆盖新文件的自动预览', async () => {
+    await page.evaluate(() => {
+      window.fixture.setPlatform('web');
+      window.fixture.setCompact(false);
+      window.fixture.setPaneWidth(null);
+      const a = window.fixture.files.get('/w/switch-a.pdf');
+      const b = window.fixture.files.get('/w/switch-b.pdf');
+      a.deleted = false;
+      b.deleted = false;
+      a.size = 1024;
+      b.size = 2048;
+      a.urlCalls = 0;
+      b.urlCalls = 0;
+      window.fixture.resetUrlCalls();
+      window.fixture.holdNextUrl('/w/switch-a.pdf');
+      window.fixture.switchFile('/w/switch-a.pdf');
+    });
+    await page.waitForFunction(() => window.fixture.files.get('/w/switch-a.pdf').urlCalls === 1);
+    await page.evaluate(() => window.fixture.switchFile('/w/switch-b.pdf'));
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    const bFrame = await page.evaluate(() => ({
+      src: document.querySelector('iframe[data-testid="file-open-preview"]').getAttribute('src'),
+      bUrlCalls: window.fixture.files.get('/w/switch-b.pdf').urlCalls,
+      text: document.getElementById('root').textContent ?? '',
+    }));
+    assert.ok(bFrame.src && bFrame.src.startsWith('blob:'));
+    assert.equal(bFrame.bUrlCalls, 1);
+    assert.ok(bFrame.text.includes('switch-b.pdf'));
+    await page.evaluate(() => window.fixture.releaseHeldUrl('/w/switch-a.pdf'));
+    await page.waitForTimeout(260);
+    const switched = await page.evaluate(() => ({
+      src: document.querySelector('iframe[data-testid="file-open-preview"]')?.getAttribute('src') ?? null,
+      iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+      aUrlCalls: window.fixture.files.get('/w/switch-a.pdf').urlCalls,
+      bUrlCalls: window.fixture.files.get('/w/switch-b.pdf').urlCalls,
+      text: document.getElementById('root').textContent ?? '',
+    }));
+    assert.equal(switched.iframes, 1);
+    assert.equal(switched.src, bFrame.src, 'the late URL of the previous file never replaces the current preview');
+    assert.equal(switched.aUrlCalls, 1, 'the stale read causes no further read');
+    assert.equal(switched.bUrlCalls, 1, 'switching does not add reads for the new file');
+    assert.ok(switched.text.includes('switch-b.pdf') && !switched.text.includes('switch-a.pdf'));
+  });
+
+  await test('R108 M4 文档框架替身：异步读取 blob 的 Content-Type 决定沙箱，非 PDF 响应带空 sandbox', async () => {
+    await page.evaluate(() => {
+      window.fixture.setPlatform('web');
+      window.fixture.setCompact(false);
+      window.fixture.setPaneWidth(null);
+      const record = window.fixture.files.get('/w/sandbox-mismatch.pdf');
+      record.deleted = false;
+      record.size = 1024;
+      record.urlCalls = 0;
+      window.fixture.resetUrlCalls();
+      window.fixture.switchFile('/w/sandbox-mismatch.pdf');
+    });
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    const frame = await page.evaluate(() => {
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      return {
+        src: iframe?.getAttribute('src') ?? null,
+        hasSandboxAttribute: iframe?.hasAttribute('sandbox') ?? null,
+        sandbox: iframe?.getAttribute('sandbox') ?? null,
+        referrerPolicy: iframe?.getAttribute('referrerpolicy') ?? null,
+        urlCalls: window.fixture.files.get('/w/sandbox-mismatch.pdf').urlCalls,
+      };
+    });
+    assert.ok(frame.src && frame.src.startsWith('blob:'), `the frame appears only after the async blob fetch: ${JSON.stringify(frame)}`);
+    assert.equal(frame.hasSandboxAttribute, true);
+    assert.equal(frame.sandbox, '', 'non-PDF Content-Type gets the host empty sandbox attribute');
+    assert.equal(frame.referrerPolicy, 'no-referrer');
+    assert.equal(frame.urlCalls, 1);
   });
 
   await test('全程零页面错误', async () => {

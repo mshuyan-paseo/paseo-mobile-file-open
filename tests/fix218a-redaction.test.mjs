@@ -44,7 +44,7 @@ test('218-A (217-M master): MFO display funnel masks hyphen/IDN/atext/quoted ema
   }
 });
 
-test('218-A (217-M master): MFO playback unknown-error fallback uses the same master and keeps assets/semver readable', () => {
+test('218-A (217-M master, updated by 229-1 U2): MFO playback unknown-error fallback uses the same master; asset multipliers are masked and exact P2 semver coordinates stay readable', () => {
   assert.equal(
     playbackErrorMessage(new Error('AudioContext unavailable: user alice@example.com-please denied')),
     `操作失败：AudioContext unavailable: user ${MASKED} denied`,
@@ -80,7 +80,7 @@ test('218-A/228-M/229-1: MFO vector fixture carries 560 entries (487 baseline + 
   }
 });
 
-test('220-M (444 vectors): MFO display and playback funnels mask quoted-@, domain-literal, Chinese-suffix and .mov exactly, keep clip@2x.mov readable', () => {
+test('220-M (444 vectors, updated by 229-1 U1/U2): MFO display and playback funnels mask quoted-@, domain-literal, Chinese-suffix, .mov and clip@2x.mov exactly', () => {
   const cases220M = [
     ['"alice@example.com"@example.org', `操作失败：${MASKED}`],
     ['user@[192.168.1.1]', `操作失败：${MASKED}`],

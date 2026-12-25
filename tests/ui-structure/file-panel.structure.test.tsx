@@ -3,7 +3,9 @@
  * Renders the REAL component through the faithful host doubles and asserts the
  * converged structure contract (U1-U7 via assertCleanStructure) plus the
  * plugin-specific rules: no nested Pressable, and the 20 MB web PDF auto-preview
- * gate (a large PDF never resolves useFileUrl before an explicit approval).
+ * gate. R108 / M1: every web PDF is refreshed by the plugin-owned controller, which
+ * reads the fresh public file.size before calling file.url() and NEVER mounts the
+ * host useFileUrl hook (neither for an auto-loaded small PDF nor for a large one).
  *
  * Coverage: (a) web small PDF auto-loads; (b) web large PDF gated, approved,
  * closed, and reset by a disk change; file switch resets the approval;
@@ -16,7 +18,6 @@ import { test } from "node:test";
 import { createElement as h } from "react";
 import { act } from "react-test-renderer";
 import { Platform } from "react-native";
-import { PluginFileDeletedError } from "@getpaseo/plugin/client";
 import { renderStructure, assertCleanStructure, structureStats, unmountStructure } from "../../scripts/ui-structure/structure-check.ts";
 import { harness, resetHarness } from "../../scripts/ui-structure/harness-state.ts";
 import { FilePanel } from "../../client/file-panel.tsx";
@@ -50,7 +51,11 @@ function makeFile(overrides: Record<string, unknown> = {}) {
     },
     ...overrides,
   };
-  return { file, emit: (event: any) => { for (const watcher of [...watchers]) watcher(event); } };
+  return {
+    file,
+    emit: (event: any) => { for (const watcher of [...watchers]) watcher(event); },
+    setSize: (next: number) => { (file as any).size = next; },
+  };
 }
 
 function withPlatform<T>(os: typeof Platform.OS, run: () => Promise<T>): Promise<T> {
@@ -80,15 +85,19 @@ function assertNoNestedPressable(tree: any): void {
   for (const r of Array.isArray(tree) ? tree : tree ? [tree] : []) walk(r, false);
 }
 
-test("(a) web small PDF (≤20 MB) auto-resolves useFileUrl and renders the frame", async () => {
+test("(a) web small PDF (≤20 MB) auto-loads through the plugin controller (no host useFileUrl hook) and renders the frame", async () => {
   await withPlatform("web", async () => {
     resetHarness();
-    const { file } = makeFile({ size: WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES });
-    harness.files[file.path] = { url: "blob:small-pdf" };
+    let urlCalls = 0;
+    const { file } = makeFile({
+      size: WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES,
+      url: async () => { urlCalls += 1; return "blob:small-pdf"; },
+    });
     const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: null } as any));
     assertCleanStructure(renderer.toJSON());
     assertNoNestedPressable(renderer.toJSON());
-    assert.ok(urlCallsFor(file.path) >= 1, "useFileUrl is called on mount for a small PDF");
+    assert.equal(urlCalls, 1, "the under-limit PDF resolves file.url() once on mount");
+    assert.equal(urlCallsFor(file.path), 0, "the host auto-reloading useFileUrl hook is never mounted");
     const frames = renderer.root.findAllByType("DocumentFrame" as any);
     assert.equal(frames.length, 1);
     assert.equal(frames[0].props.url, "blob:small-pdf");
@@ -108,7 +117,6 @@ test("(b) web large PDF (>20 MB) never mounts the auto-reloading useFileUrl hook
       path: "/w/big.pdf",
       url: async () => { oneShotUrlCalls += 1; return "blob:big-pdf"; },
     });
-    harness.files[file.path] = { url: "blob:big-pdf" };
     const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: null } as any));
     assertCleanStructure(renderer.toJSON());
     assertNoNestedPressable(renderer.toJSON());
@@ -154,8 +162,6 @@ test("switching to another large file resets the manual approval", async () => {
     resetHarness();
     const first = makeFile({ size: WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES + 1, path: "/w/one.pdf", name: "one.pdf" });
     const second = makeFile({ size: WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES + 2, path: "/w/two.pdf", name: "two.pdf" });
-    harness.files[first.file.path] = { url: "blob:one" };
-    harness.files[second.file.path] = { url: "blob:two" };
     const renderer = await renderStructure(h(FilePanel, { file: first.file, theme, layout, playAudio: null } as any));
     await act(async () => { buttons(renderer, "加载 PDF 预览")[0].props.onPress(); });
     assert.equal(renderer.root.findAllByType("DocumentFrame" as any).length, 1);
@@ -172,11 +178,9 @@ test("(c) deletion shows FILE_DELETED_MESSAGE inline without any toast", async (
   await withPlatform("web", async () => {
     resetHarness();
     const { file, emit } = makeFile({ size: 1024 });
-    harness.files[file.path] = { url: "blob:small" };
     const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: null } as any));
     assert.equal(renderer.root.findAllByType("DocumentFrame" as any).length, 1);
-    // The host reports the gone file through the file hook, then the watch event.
-    harness.files[file.path] = { error: new PluginFileDeletedError("file deleted") };
+    // R108: the plugin-owned controller and the panel both learn about deletion from watch.
     await act(async () => { emit({ type: "deleted" }); });
     assert.ok(textsOf(renderer).some((t) => t.includes(FILE_DELETED_MESSAGE)), "the single inline Chinese notice is shown");
     assert.equal(renderer.root.findAllByType("DocumentFrame" as any).length, 0, "the stale frame is retired");
@@ -196,7 +200,6 @@ test("G3-MFO-02 deleting a large web PDF hides the load button and the 220px pre
   await withPlatform("web", async () => {
     resetHarness();
     const { file, emit } = makeFile({ size: 21 * 1024 * 1024, name: "big-del.pdf", path: "/w/big-del.pdf" });
-    harness.files[file.path] = { url: "blob:big-del" };
     const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: null } as any));
     assert.equal(buttons(renderer, "加载 PDF 预览").length, 1);
     await act(async () => { emit({ type: "deleted" }); });
@@ -282,9 +285,12 @@ test("compact layout keeps the gated web PDF structure identical", async () => {
 test("MFO-R47-01 web PDF preview error exit renders Chinese without the private path", async () => {
   await withPlatform("web", async () => {
     resetHarness();
-    const { file } = makeFile({ size: 1024 });
-    // The real daemon shape: getErrorMessage passes the Node fs error through verbatim.
-    harness.files[file.path] = { error: new Error("EACCES: permission denied, open 'E:\\私有目录\\a.pdf'") };
+    // R108: the plugin-owned controller calls file.url() itself; inject the same real
+    // daemon-shaped rejection (getErrorMessage passes the Node fs error verbatim).
+    const { file } = makeFile({
+      size: 1024,
+      url: async () => { throw new Error("EACCES: permission denied, open 'E:\\私有目录\\a.pdf'"); },
+    });
     const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: null } as any));
     const texts = textsOf(renderer);
     assert.ok(texts.some((t) => t.includes("权限不足，无法读取此文件")), "the web PDF error exit shows the Chinese classification");
@@ -297,4 +303,25 @@ test("MFO-R47-01 web PDF preview error exit renders Chinese without the private 
     assertNoNestedPressable(renderer.toJSON());
     await unmountStructure(renderer);
   });
+});
+
+test("R108 M1: unmounting the panel makes a late file.url() success or rejection inert", async () => {
+  for (const outcome of ["resolve", "reject"] as const) {
+    await withPlatform("web", async () => {
+      resetHarness();
+      let settle!: (url: string) => void;
+      let fail!: (error: unknown) => void;
+      const pending = new Promise<string>((resolve, reject) => { settle = resolve; fail = reject; });
+      let urlCalls = 0;
+      const { file } = makeFile({ size: 1024, url: () => { urlCalls += 1; return pending; } });
+      const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: null } as any));
+      assert.equal(urlCalls, 1, "the under-limit PDF started its single auto read");
+      assert.equal(renderer.root.findAllByType("Loading" as any).length, 1, "the in-flight read shows the official Loading state");
+      await unmountStructure(renderer);
+      if (outcome === "resolve") settle("blob:late-after-unmount");
+      else fail(new Error("late read failure after unmount"));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(urlCalls, 1, `${outcome}: a late settlement after unmount never starts another read`);
+    });
+  }
 });

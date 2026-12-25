@@ -19,7 +19,7 @@
  *  - getPaseoClient: throws for a serverId without an injected client (no silent
  *    fabrication of an online host).
  */
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { harness } from "./harness-state";
 
 // ---------------------------------------------------------------------------
@@ -178,24 +178,70 @@ export class PluginFileDeletedError extends Error {
   }
 }
 
-function fileState(file: { path: string }, kind: "text" | "bytes" | "url") {
-  // Adoption note (paseo-mobile-file-open): record every file-hook call so
-  // scenarios can prove a gated preview never resolves the file URL.
-  harness.fileCalls.push({ method: `useFile${kind.charAt(0).toUpperCase()}${kind.slice(1)}`, path: file?.path, args: [] });
-  const entry = harness.files[file?.path];
-  if (entry?.error) return { status: "error", error: entry.error };
-  if (entry && entry[kind] != null) return { status: "ready", [kind]: entry[kind] };
-  return { status: "loading" };
+/**
+ * R108 / M4: faithful async file hooks. The real SDK (0.22.4 dist/client/file.js)
+ * starts every read in an effect, returns `loading` on the first render, announces
+ * `{file, read, state}` only after the promise settles, re-reads on `changed`, and
+ * turns `deleted` into PluginFileDeletedError. `harness.files[path]` may still inject
+ * a ready value or error (even a Promise for a ready value); otherwise the real
+ * PluginFile method is called. `harness.fileCalls` records actual read attempts,
+ * not mere renders, so a gated preview that never invokes file.url() records none.
+ */
+function useFileRead(file: any, kind: "text" | "bytes" | "url") {
+  const read = kind;
+  const [state, setState] = useState<any>(() => ({ file, read, state: { status: "loading" } }));
+  useEffect(() => {
+    let generation = 0;
+    let active = true;
+    const method = `useFile${kind.charAt(0).toUpperCase()}${kind.slice(1)}`;
+    const load = async () => {
+      const current = ++generation;
+      harness.fileCalls.push({ method, path: file?.path, args: [] });
+      let next: any;
+      try {
+        const entry = harness.files[file?.path];
+        if (entry?.error) throw entry.error;
+        let value: any;
+        if (entry && entry[kind] != null) value = await Promise.resolve(entry[kind]);
+        else if (kind === "text" && typeof file?.readText === "function") value = await file.readText();
+        else if (kind === "bytes" && typeof file?.readBytes === "function") value = await file.readBytes();
+        else if (kind === "url" && typeof file?.url === "function") value = await file.url();
+        else return;
+        next = { status: "ready", [kind]: value };
+      } catch (error) {
+        next = { status: "error", error: error instanceof Error ? error : new Error(String(error)) };
+      }
+      if (active && current === generation) setState({ file, read, state: next });
+    };
+    void load();
+    let unwatch: () => void = () => {};
+    if (typeof file?.watch === "function") {
+      try {
+        unwatch = file.watch((event: any) => {
+          if (!active) return;
+          if (event?.type === "changed") { void load(); return; }
+          if (event?.type === "deleted") {
+            generation += 1;
+            setState({ file, read, state: { status: "error", error: new PluginFileDeletedError("The file was deleted.") } });
+          }
+        });
+      } catch {
+        unwatch = () => {};
+      }
+    }
+    return () => { active = false; unwatch(); };
+  }, [file, read]);
+  return state.file === file && state.read === read ? state.state : { status: "loading" };
 }
 
 export function useFileText(file: { path: string }) {
-  return fileState(file, "text");
+  return useFileRead(file, "text");
 }
 export function useFileBytes(file: { path: string }) {
-  return fileState(file, "bytes");
+  return useFileRead(file, "bytes");
 }
 export function useFileUrl(file: { path: string }) {
-  return fileState(file, "url");
+  return useFileRead(file, "url");
 }
 
 // ---------------------------------------------------------------------------

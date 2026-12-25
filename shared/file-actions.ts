@@ -307,9 +307,12 @@ export type ClientPlatform='web'|'ios'|'android';
 export const AUDIO_PREVIEW_LIMIT_BYTES = 10 * 1024 * 1024;
 
 /**
- * Largest PDF the web/desktop panel auto-loads on mount. Above it the whole
- * file would cross the relay into the browser iframe unasked, so the panel
- * shows the name/size and a click-to-load button instead.
+ * Largest PDF the web/desktop panel auto-loads. Above it the whole file would
+ * cross the relay into the browser iframe unasked, so the panel shows the
+ * name/size and a click-to-load button instead. R108 / M1: the plugin-owned PDF
+ * controller re-evaluates this same limit against the fresh public `file.size`
+ * on every `changed` notification BEFORE calling `file.url()`; a file that grew
+ * past it is never re-read automatically and falls back to the confirmation gate.
  */
 export const WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES = 20 * 1024 * 1024;
 

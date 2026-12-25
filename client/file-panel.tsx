@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Platform, Pressable, Share, Text, View } from 'react-native';
 import type { PluginFile, PluginFilePanelProps } from '@getpaseo/plugin/client';
-import { PluginFileDeletedError, useFileUrl } from '@getpaseo/plugin/client';
 import { DocumentFrame, Loading, ScrollView } from '@getpaseo/plugin/client/ui';
 import { audioMime, canPreview, formatFileSize, previewKind, sanitizeUiErrorMessage, type ClientPlatform } from '../shared/file-actions';
-import { shouldAutoLoadWebPdf, WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES } from '../shared/file-actions';
+import { WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES } from '../shared/file-actions';
 import { createPanelOperations, EMPTY_PANEL_STATE, FILE_DELETED_MESSAGE, type PanelOperationsDeps, type PanelState } from './panel-operations';
+import { WebPdfController } from './web-pdf-preview';
 
 /** Null when the client has no `playAudio`, which hides the listen button. */
 type Props=PluginFilePanelProps & {playAudio:((audio:{base64:string;mimeType:string})=>Promise<void>)|null};
@@ -17,90 +17,44 @@ function fontSizeOf(theme: PluginFilePanelProps['theme'], size: 'sm'|'base'|'lg'
 }
 
 /**
- * Web/desktop PDF: the DocumentFrame renders a PDF iframe directly, so the panel
- * resolves the file URL on mount instead of asking for an extra click. The host
- * `Loading` covers the transfer.
- *
- * Deletion feedback is deliberately not rendered here and no toast is shown:
- * the panel's single `file.watch` handler calls `handleDeleted()`, which owns
- * the deletion state. The user therefore sees one Chinese
- * `FILE_DELETED_MESSAGE` inline instead of the SDK's English error plus a
- * duplicate notice.
+ * R108 / M1: one plugin-owned controller per exact PluginFile handle for web PDFs.
+ * It deliberately never mounts the host `useFileUrl` hook: that hook owns its own
+ * `file.watch` listener and calls `file.url()` synchronously on every `changed` event,
+ * before React can unmount it. The controller reads the host's freshest public
+ * `file.size` first and only calls `file.url()` for an under-limit auto preview or an
+ * explicit user approval. A replacement handle gets a fresh controller immediately,
+ * so the first committed frame can never show the previous file's URL or approval.
  */
-function WebPdfPreview({ file, theme, onDeleted }: { file: PluginFile; theme: PluginFilePanelProps['theme']; onDeleted(): void }) {
-  const state = useFileUrl(file);
-  const deleted = state.status === 'error' && state.error instanceof PluginFileDeletedError;
-  useEffect(() => {
-    if (deleted) onDeleted();
-  }, [deleted, onDeleted]);
-  if (state.status === 'loading') return <Loading />;
-  if (state.status === 'error') {
-    if (deleted) return null;
-    return <Text accessibilityRole="alert" selectable style={{ color: theme.colors.statusDanger, fontSize: fontSizeOf(theme, 'sm', 14), padding: 12 }}>{sanitizeUiErrorMessage(state.error)}</Text>;
+function useWebPdfController(file: PluginFile, enabled: boolean, onDeleted: (deleted: PluginFile) => void) {
+  const onDeletedRef = useRef(onDeleted);
+  onDeletedRef.current = onDeleted;
+  const entryRef = useRef<{ file: PluginFile; enabled: boolean; controller: WebPdfController } | null>(null);
+  if (!entryRef.current || entryRef.current.file !== file || entryRef.current.enabled !== enabled) {
+    entryRef.current?.controller.stop();
+    entryRef.current = {
+      file,
+      enabled,
+      controller: new WebPdfController(file, { onDeleted: () => onDeletedRef.current(file) }),
+    };
   }
-  return <DocumentFrame url={state.url} testID="file-open-preview" />;
-}
-
-type ManualUrlState = { status: 'loading' } | { status: 'ready'; url: string } | { status: 'error'; error: unknown };
-
-/**
- * 224-B / MFO-01: the manually approved (>20 MB) PDF path. It deliberately does NOT use
- * the host `useFileUrl` hook: that hook owns its own `file.watch` listener and reloads the
- * whole file on `changed` synchronously during the event, before React can commit the
- * parent's approval revocation. Here the URL is fetched once for one approval token and no
- * watcher is registered; the parent FilePanel watcher revokes the token synchronously and
- * unmounts this component, and any late resolution/rejection is discarded.
- */
-function ManualWebPdfPreview({
-  file,
-  approval,
-  theme,
-  onDeleted,
-}: {
-  file: PluginFile;
-  approval: { revoked: boolean };
-  theme: PluginFilePanelProps['theme'];
-  onDeleted(): void;
-}) {
-  const [state, setState] = useState<ManualUrlState>({ status: 'loading' });
+  const controller = entryRef.current.controller;
   useEffect(() => {
-    let active = true;
-    setState({ status: 'loading' });
-    void (async () => {
-      try {
-        const url = await file.url();
-        if (!active || approval.revoked) return;
-        setState({ status: 'ready', url });
-      } catch (error) {
-        if (!active || approval.revoked) return;
-        setState({ status: 'error', error });
-      }
-    })();
-    return () => { active = false; };
-  }, [file, approval]);
-  const deleted = state.status === 'error' && state.error instanceof PluginFileDeletedError;
-  useEffect(() => {
-    if (deleted) onDeleted();
-  }, [deleted, onDeleted]);
-  if (state.status === 'loading') return <Loading />;
-  if (state.status === 'error') {
-    if (deleted) return null;
-    return <Text accessibilityRole="alert" selectable style={{ color: theme.colors.statusDanger, fontSize: fontSizeOf(theme, 'sm', 14), padding: 12 }}>{sanitizeUiErrorMessage(state.error)}</Text>;
-  }
-  return <DocumentFrame url={state.url} testID="file-open-preview" />;
+    if (!enabled) return;
+    controller.start();
+    return () => controller.stop();
+  }, [controller, enabled]);
+  const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  return {
+    snapshot: enabled ? snapshot : null,
+    approve: () => controller.approve(),
+    close: () => controller.close(),
+  };
 }
 
 export function FilePanel({file,theme,layout,playAudio}:Props){
   const [state,setState]=useState<PanelState>(EMPTY_PANEL_STATE);
-  // Manual approval for a web PDF above the auto-preview limit, keyed to the exact file
-  // handle and carrying a revocable token (224-B / MFO-01): retargeting the panel to
-  // another file can never inherit it, and a disk change/deletion revokes the token
-  // synchronously so an in-flight one-shot URL result is discarded.
-  const [pdfApproval,setPdfApproval]=useState<{file:PluginFile;token:{revoked:boolean}}|null>(null);
-  const pdfApprovalRef=useRef<{file:PluginFile;token:{revoked:boolean}}|null>(null);
   // Deleted flag keyed to the exact file handle so retargeting never inherits it.
   const [deletedFile,setDeletedFile]=useState<PluginFile|null>(null);
-  const webPdfApproved=pdfApproval?.file===file&&!pdfApproval.token.revoked;
   const isDeleted=deletedFile===file||state.deleted;
   const {busy,error,message,previewUrl,previewOwner}=state;
   // 224-B / MFO-03: a native preview URL belongs only to the file handle that produced
@@ -125,31 +79,19 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
   const operations=useRef<ReturnType<typeof createPanelOperations>|null>(null);
   if(!operations.current)operations.current=createPanelOperations(view.current,()=>latestDeps.current);
   const {run,reset,dropPreview,handleChanged,handleDeleted,invalidate}=operations.current;
-  const revokePdfApproval=()=>{
-    const current=pdfApprovalRef.current;
-    if(current)current.token.revoked=true;
-    pdfApprovalRef.current=null;
-    setPdfApproval(null);
-  };
-  const approvePdf=()=>{
-    const next={file,token:{revoked:false}};
-    pdfApprovalRef.current=next;
-    setPdfApproval(next);
-  };
-  const markDeleted=()=>{revokePdfApproval();setDeletedFile(file);handleDeleted();};
+  const markDeleted=()=>{setDeletedFile(file);handleDeleted();};
+  // Plugin-controlled refresh for every web PDF (auto <=20MB and manually approved >20MB).
+  const webPdf=useWebPdfController(file,Platform.OS==='web'&&preview==='pdf',markDeleted);
   useEffect(()=>{
     reset();
-    revokePdfApproval();
     setDeletedFile(null);
     const unwatch=file.watch((event)=>{
       // A save only retires an open/loading preview; audio and share keep running,
       // and the panel still re-reads the new size even with no preview shown.
       if(event.type==='deleted'){
-        revokePdfApproval();
         setDeletedFile(file);
         handleDeleted();
       }else{
-        revokePdfApproval();
         setDeletedFile(null);
         handleChanged();
       }
@@ -169,33 +111,33 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
     </Pressable>
   );
   // Web/desktop PDF renders straight away up to the auto-preview limit; larger
-  // PDFs need one explicit click before useFileUrl starts any relay traffic.
+  // PDFs need one explicit click before any relay traffic starts. The plugin-owned
+  // controller re-checks the fresh host size on every save before reading anything.
   // Mobile video, large audio and Office documents keep the click-to-load path.
   if(Platform.OS==='web'&&preview==='pdf'){
-    const autoLoad=shouldAutoLoadWebPdf(file.size);
+    const pdf=webPdf.snapshot!;
     return <View style={{flex:1,padding:layout.compact?10:18,gap:10,backgroundColor:theme.colors.surface0}}>
       <View style={{flexDirection:'row',alignItems:'center',gap:12}}>
         <Text numberOfLines={1} selectable style={{flex:1,color:theme.colors.foreground,fontSize:lgSize}}>{file.name}</Text>
-        {!isDeleted && !autoLoad && webPdfApproved && <Pressable accessibilityRole="button" accessibilityLabel="关闭预览" onPress={revokePdfApproval} style={{padding:12}}>
+        {!isDeleted && pdf.manual && <Pressable accessibilityRole="button" accessibilityLabel="关闭预览" onPress={webPdf.close} style={{padding:12}}>
           <Text style={{color:theme.colors.foreground,fontSize:baseSize}}>关闭预览</Text>
         </Pressable>}
       </View>
       <Text style={{color:muted,fontSize:smSize}}>{formatFileSize(file.size)}</Text>
-      {!isDeleted && (autoLoad || webPdfApproved
-        ? <View style={{flex:1,minHeight:220,borderWidth:1,borderColor:theme.colors.border}}>
-            {autoLoad
-              ? <WebPdfPreview file={file} theme={theme} onDeleted={markDeleted} />
-              : pdfApproval
-                ? <ManualWebPdfPreview file={file} approval={pdfApproval.token} theme={theme} onDeleted={markDeleted} />
-                : null}
-          </View>
-        : <View style={{gap:10}}>
+      {!isDeleted && pdf.status==='gate' && <View style={{gap:10}}>
             <Text style={{color:muted,fontSize:smSize,lineHeight:20}}>此 PDF 超过 {formatFileSize(WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES)} 的网页端自动预览上限，加载预览会经中继传输整个文件。</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel="加载 PDF 预览" onPress={approvePdf}
+            <Pressable accessibilityRole="button" accessibilityLabel="加载 PDF 预览" onPress={webPdf.approve}
               style={{padding:16,borderRadius:10,borderWidth:1,borderColor:theme.colors.border,minHeight:52,justifyContent:'center'}}>
               <Text style={{color:theme.colors.foreground,fontSize:fontSizeOf(theme,'lg',16),textAlign:'center'}}>加载 PDF 预览</Text>
             </Pressable>
-          </View>)}
+          </View>}
+      {!isDeleted && pdf.status!=='gate' && pdf.status!=='deleted' && <View style={{flex:1,minHeight:220,borderWidth:1,borderColor:theme.colors.border}}>
+        {pdf.status==='loading'
+          ? <Loading />
+          : pdf.status==='error'
+            ? <Text accessibilityRole="alert" selectable style={{color:theme.colors.statusDanger,fontSize:smSize,padding:12}}>{sanitizeUiErrorMessage(pdf.error)}</Text>
+            : <DocumentFrame url={pdf.url} testID="file-open-preview" />}
+      </View>}
       {!!(isDeleted ? FILE_DELETED_MESSAGE : message) && <Text style={{color:muted,fontSize:smSize}}>{isDeleted ? FILE_DELETED_MESSAGE : message}</Text>}
       {!isDeleted && !!error && <Text accessibilityRole="alert" selectable style={{color:theme.colors.statusDanger,fontSize:smSize}}>{error}</Text>}
     </View>;
