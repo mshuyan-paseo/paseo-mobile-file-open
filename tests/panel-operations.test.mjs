@@ -595,10 +595,14 @@ test('MFO-R47-01: an fs error whose filename contains "decode" is never misrepor
 test('D144-N: audio and preview exits hide spaced/apostrophe paths and a PGPASSWORD value, keeping the reason', async () => {
   const raw = "failed to launch C:\\Program Files (x86)\\Secret App\\bin\\run.exe now; custom failure at 'C:\\Users\\O'Brien\\My Docs\\annual report.txt'; PGPASSWORD=syntheticPGPASS123 rejected";
   const forbidden = ['Program Files', 'x86', 'Secret App', 'run.exe', "O'Brien", 'My Docs', 'annual report.txt', 'syntheticPGPASS123', 'C:\\', 'PGPASSWORD=syntheticPGPASS123'];
+  // R98 母版按隐私优先把分号续接的空格路径并入同一脱敏跨度：本样例中紧夹在两个路径之间的
+  // "custom failure at " 不再是独立诊断字面量，而是随路径跨度一起遮为 [路径已隐藏]。
+  // 不属于路径跨度的诊断正文仍须原样保留，见本用例末尾的独立非邻近样例。
   const check = (message, label) => {
-    for (const marker of ['操作失败：failed to launch', 'custom failure at', 'rejected', 'PGPASSWORD=[redacted]']) {
+    for (const marker of ['操作失败：failed to launch', 'rejected', 'PGPASSWORD=[redacted]', '[路径已隐藏]']) {
       assert.ok(message.includes(marker), `${label} keeps ${marker}: ${message}`);
     }
+    assert.ok(!message.includes('custom failure at'), `${label} R98 absorbs the path-sandwiched continuation into [路径已隐藏]: ${message}`);
     for (const secret of forbidden) assert.ok(!message.includes(secret), `${label} must not leak ${secret}: ${message}`);
     assert.ok(message.length <= 300, `${label} stays capped: ${message.length}`);
     assert.equal(sanitizeUiErrorMessage(message), message, `${label} is idempotent on the second display pass`);
@@ -616,6 +620,10 @@ test('D144-N: audio and preview exits hide spaced/apostrophe paths and a PGPASSW
   await preview.operations.run('preview', { ...preview.file, url: () => Promise.reject(new Error(raw)) });
   check(preview.state().error, 'preview exit');
   assertIdle(preview.state());
+
+  // R98 对照：未夹在路径跨度之间的独立诊断正文保持字面量、首尾与幂等性。
+  const standalone = '操作失败：custom failure at step 4; rejected';
+  assert.equal(sanitizeUiErrorMessage(standalone), standalone, 'R98 keeps standalone diagnostic text verbatim');
 });
 
 // ---------------------------------------------------------------------------

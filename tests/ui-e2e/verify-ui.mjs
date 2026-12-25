@@ -318,10 +318,13 @@ try {
     const rect = await readFailurePixels('操作失败：failed to launch');
     assert.ok(rect && rect.height > 0 && rect.width > 0, `error pixels: ${JSON.stringify(rect)}`);
     const bodyText = await page.evaluate(() => document.getElementById('root').textContent ?? '');
-    for (const marker of ['操作失败：failed to launch', 'custom failure at', 'rejected', 'PGPASSWORD=[redacted]', '[路径已隐藏]']) {
+    // R98：分号续接的空格路径按隐私优先合并为同一跨度，夹在两条路径之间的
+    // "custom failure at " 随跨度隐入 [路径已隐藏]；其余诊断与凭据占位仍须可见。
+    for (const marker of ['操作失败：failed to launch', 'rejected', 'PGPASSWORD=[redacted]', '[路径已隐藏]']) {
       assert.ok(bodyText.includes(marker), `panel error keeps ${marker}: ${bodyText}`);
     }
-    for (const forbidden of ['Program Files', 'x86', 'Secret App', 'run.exe', "O'Brien", 'My Docs', 'annual report.txt', 'syntheticPGPASS123', 'C:\\']) {
+    assert.ok(!bodyText.includes('custom failure at'), `R98 absorbs the path-sandwiched continuation into [路径已隐藏]: ${bodyText}`);
+    for (const forbidden of ['Program Files', 'x86', 'Secret App', 'run.exe', "O'Brien", 'My Docs', 'annual report.txt', 'syntheticPGPASS123', 'PGPASSWORD=syntheticPGPASS123', 'C:\\']) {
       assert.ok(!bodyText.includes(forbidden), `the panel must not leak ${forbidden}: ${bodyText}`);
     }
   });
