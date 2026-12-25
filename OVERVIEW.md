@@ -18,7 +18,7 @@ WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听
 
 原生 iOS 0.14.0 上的 MP4 预览已由用户实机确认画面、播放控件及播放正常。PDF、其他编码/格式以及网页端行为尚未逐项实机验证；不兼容时仍可外部打开。Windows 默认程序打开插件保持独立。
 
-### Unreleased
+### v0.2.13（2026-12-25）
 
 - **派单 240-H / R98 共享脱敏母版同步与契约适配（2026-12-25，目标版本 v0.2.13）**：`shared/private-text-redaction.ts` 同步为 R98 权威共享脱敏母版（SHA-256 `28e5cc78f501d966bc3b5d29b51a0e6f54c498c1de214569d187a5075fa91c0f`，190,312 字节）；`tests/path-redaction-vectors.json` 保持 560 条、SHA-256 `dcb110af…` 不变。R98 按隐私优先允许分号续接的空格路径：`tests/panel-operations.test.mjs:595`（D144-N）与真实浏览器 `tests/ui-e2e/verify-ui.mjs:310`（D144-N 桌面宽屏）中紧夹在两个路径之间的 `; custom failure at ` 被并入 `[路径已隐藏]`；保留全部隐私零泄露、`[路径已隐藏]`、`操作失败：failed to launch`、`PGPASSWORD=[redacted]`、`rejected`、幂等与 ≤300 限长断言，并将 `custom failure at` 的字面保留期望移到独立、未紧邻路径的诊断样例（`操作失败：custom failure at step 4; rejected` 原样保留且幂等）。两处 D144-N 均保留 `[路径已隐藏]` 等全部正向标记、隐私零泄露、限长/幂等与真实像素可见断言，并新增“夹在路径间的短语不再字面出现”反向断言及独立诊断正控。业务源码零改动，版本号留给发版脚本。
 
