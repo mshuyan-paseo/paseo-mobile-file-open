@@ -56,13 +56,20 @@ export type FileRecord = {
   deleted: boolean;
   urlCalls: number;
   watchers: Set<(event: { type: "changed" | "deleted" }) => void>;
-  blobUrl: string | null;
   /** 224-B / MFO-04: on-disk revision bumped by changed/changeFile, mirroring FileHandle.notifyVersion. */
   revision: number;
-  /** Revision for which the current cached blob URL was minted. */
-  urlRevision: number | null;
-  /** Previous blob URLs released when a newer revision produced a new URL. */
+  /**
+   * R108 R2: the real 0.22.4 FileHandle holds ONE currentUrl slot. Each completing
+   * createUrl() unconditionally releases whichever URL is current (no ownership check).
+   */
+  currentUrl: { key: number; url: string; callId: number; live: boolean } | null;
+  /** Previous URLs released by the single currentUrl slot (blob URLs are really revoked). */
   releasedUrls: string[];
+  /** Outstanding file.url() calls that have not settled yet, and their high-water mark. */
+  urlInFlight: number;
+  maxUrlInFlight: number;
+  /** Per-invocation snapshot of the revision/size the host call started against. */
+  urlCallLog: Array<{ callId: number; revision: number; size: number; cached: boolean }>;
   /** One-shot host read failure (MFO-R46-01): the real host throws a fixed English string. */
   nextReadError: Error | null;
 };

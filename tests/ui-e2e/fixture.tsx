@@ -25,9 +25,11 @@ const PDF_BYTES = new TextEncoder().encode(
 );
 const AUDIO_BYTES = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4, 0x57, 0x41, 0x56, 0x45]);
 
-// 218-A / MFO-Z2-03: deterministic in-flight URL gates for the real-browser host-double regressions.
-const heldUrlPaths = new Set<string>();
-const urlWaiters = new Map<string, Array<() => void>>();
+// 218-A / MFO-Z2-03 + R108 R2: deterministic in-flight URL gates. `holdNextUrl` is
+// one-shot per call, so a first (slow) host URL call can be held while a later call
+// completes first — reproducing FileHandle.createUrl()'s single-slot, out-of-order release.
+const pendingUrlHolds = new Map<string, number>();
+const urlWaiters = new Map<string, Array<{ callId: number; resolve: () => void }>>();
 
 function makeFile(init: { path: string; name: string; extension: string; size: number; mimeType: string; bytes?: Uint8Array }) {
   const record: FileRecord = {
@@ -37,10 +39,12 @@ function makeFile(init: { path: string; name: string; extension: string; size: n
     deleted: false,
     urlCalls: 0,
     watchers: new Set(),
-    blobUrl: null,
     revision: 0,
-    urlRevision: null,
+    currentUrl: null,
     releasedUrls: [],
+    urlInFlight: 0,
+    maxUrlInFlight: 0,
+    urlCallLog: [],
     nextReadError: null,
   };
   fixture.files.set(record.path, record);
@@ -64,33 +68,60 @@ function makeFile(init: { path: string; name: string; extension: string; size: n
     },
     url: async () => {
       record.urlCalls += 1;
+      const callId = record.urlCalls;
       // 224-B / MFO-04: fileUrlCalls records every real file.url() invocation (manual
       // one-shot fetches and the host useFileUrl hook alike).
       fixture.fileUrlCalls.push(record.path);
+      const revision = record.revision;
+      const size = record.size;
+      record.urlCallLog.push({ callId, revision, size, cached: false });
       if (record.deleted) throw new PluginFileDeletedError("The file was deleted on disk.");
       if (record.nextReadError) { const error = record.nextReadError; record.nextReadError = null; throw error; }
-      if (heldUrlPaths.has(record.path)) {
-        await new Promise<void>((resolve) => {
-          const waiters = urlWaiters.get(record.path) ?? [];
-          waiters.push(resolve);
-          urlWaiters.set(record.path, waiters);
-        });
+      // Faithful FileHandle.url(): reuse the single currentUrl slot only when it is for
+      // this exact revision. The fixture can hot-switch Platform.OS on one record (web
+      // blob vs native file URL); a slot minted for the other client is not reusable.
+      const cachedUrl = record.currentUrl?.url;
+      const slotMatchesClient = fixture.platform === "web"
+        ? !!cachedUrl?.startsWith("blob:")
+        : !!cachedUrl?.startsWith("file://");
+      if (record.currentUrl && record.currentUrl.key === revision && slotMatchesClient) {
+        record.urlCallLog[record.urlCallLog.length - 1].cached = true;
+        return record.currentUrl.url;
       }
-      // Web Paseo serves blob: cache URLs (DocumentFrame renders them); native
-      // clients serve file:// cache URLs (the iOS share sheet requires them).
-      if (fixture.platform !== "web") return `file:///cache/${record.name}`;
-      // 224-B / MFO-04: faithful FileHandle.url() revision semantics — a URL cached for
-      // an older revision is released and replaced by a fresh blob minted from the new bytes.
-      if (record.blobUrl && record.urlRevision !== record.revision) {
-        const stale = record.blobUrl;
-        record.blobUrl = null;
-        record.urlRevision = null;
-        URL.revokeObjectURL(stale);
-        record.releasedUrls.push(stale);
+      // Snapshot the bytes/mime this host read is minting from: a slow B read stays B.
+      const bytes = record.bytes;
+      const mimeType = record.mimeType;
+      record.urlInFlight += 1;
+      if (record.urlInFlight > record.maxUrlInFlight) record.maxUrlInFlight = record.urlInFlight;
+      try {
+        const holds = pendingUrlHolds.get(record.path) ?? 0;
+        if (holds > 0) {
+          if (holds === 1) pendingUrlHolds.delete(record.path);
+          else pendingUrlHolds.set(record.path, holds - 1);
+          await new Promise<void>((resolve) => {
+            const waiters = urlWaiters.get(record.path) ?? [];
+            waiters.push({ callId, resolve });
+            urlWaiters.set(record.path, waiters);
+          });
+        }
+        // Web Paseo serves blob: cache URLs (DocumentFrame renders them); native
+        // clients serve file:// cache URLs (the iOS share sheet requires them).
+        const url = fixture.platform !== "web"
+          ? `file:///cache/${record.name}`
+          : URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeType }));
+        // Real FileHandle.createUrl(): after the await it unconditionally releases
+        // whichever URL currently occupies the single slot, then installs its own.
+        const previous = record.currentUrl;
+        if (previous) {
+          previous.live = false;
+          if (previous.url.startsWith("blob:")) URL.revokeObjectURL(previous.url);
+          record.releasedUrls.push(previous.url);
+        }
+        record.currentUrl = { key: revision, url, callId, live: true };
+        return url;
+      } finally {
+        record.urlInFlight -= 1;
       }
-      if (!record.blobUrl) record.blobUrl = URL.createObjectURL(new Blob([record.bytes as BlobPart], { type: record.mimeType }));
-      record.urlRevision = record.revision;
-      return record.blobUrl;
     },
     writeText: async () => {},
     writeBytes: async () => {},
@@ -118,6 +149,10 @@ const switchPdfB = makeFile({ path: "/w/switch-b.pdf", name: "switch-b.pdf", ext
 const rapidPdf = makeFile({ path: "/w/rapid.pdf", name: "rapid.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
 // R108 / M4: a blob whose response Content-Type is not application/pdf must use sandbox="".
 const sandboxMismatchPdf = makeFile({ path: "/w/sandbox-mismatch.pdf", name: "sandbox-mismatch.pdf", extension: "pdf", size: 1024, mimeType: "text/plain" });
+// R108 R2: dedicated single-slot currentUrl release races (T1 small B→C, T2 manual re-entry, T3 in-flight grow/shrink).
+const t1RacePdf = makeFile({ path: "/w/t1-race.pdf", name: "t1-race.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
+const t2ManualPdf = makeFile({ path: "/w/t2-manual.pdf", name: "t2-manual.pdf", extension: "pdf", size: 20 * 1024 * 1024 + 1, mimeType: "application/pdf" });
+const t3InflightPdf = makeFile({ path: "/w/t3-inflight.pdf", name: "t3-inflight.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
 const song = makeFile({ path: "/w/song.mp3", name: "song.mp3", extension: "mp3", size: 1024, mimeType: "audio/mpeg" });
 
 fixture.currentPath = bigPdf.file.path;
@@ -136,6 +171,9 @@ const fileHandles = new Map<string, any>([
   [switchPdfB.file.path, switchPdfB.file],
   [rapidPdf.file.path, rapidPdf.file],
   [sandboxMismatchPdf.file.path, sandboxMismatchPdf.file],
+  [t1RacePdf.file.path, t1RacePdf.file],
+  [t2ManualPdf.file.path, t2ManualPdf.file],
+  [t3InflightPdf.file.path, t3InflightPdf.file],
   [song.file.path, song.file],
 ]);
 function fileByPath(path: string) { return fileHandles.get(path); }
@@ -199,11 +237,12 @@ fixture.failNextRead = (path: string, message = "File unavailable.") => {
 fixture.resetPlayCalls = () => { fixture.playCalls.length = 0; };
 fixture.resetShareCalls = () => { fixture.shareCalls.length = 0; };
 fixture.resetUrlCalls = () => { fixture.fileUrlCalls.length = 0; fixture.useFileUrlHookCalls.length = 0; };
-fixture.holdNextUrl = (path: string) => { heldUrlPaths.add(path); };
+fixture.holdNextUrl = (path: string) => { pendingUrlHolds.set(path, (pendingUrlHolds.get(path) ?? 0) + 1); };
 fixture.releaseHeldUrl = (path: string) => {
-  heldUrlPaths.delete(path);
-  for (const resolve of urlWaiters.get(path) ?? []) resolve();
+  pendingUrlHolds.delete(path);
+  const waiters = urlWaiters.get(path) ?? [];
   urlWaiters.delete(path);
+  for (const waiter of waiters) waiter.resolve();
 };
 fixture.urlProbe = null as any;
 fixture.urlProbePath = null as string | null;

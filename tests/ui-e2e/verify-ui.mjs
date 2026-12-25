@@ -445,6 +445,9 @@ try {
     await page.waitForFunction(() => window.fixture.urlProbe?.status === 'ready');
     await page.evaluate(() => window.fixture.setUrlProbe(null));
     await page.evaluate(() => {
+      // Faithful single currentUrl slot: a same-revision remount would be served from the
+      // host cache synchronously. A real disk change gives the new probe a fresh revision.
+      window.fixture.emitChanged('/w/probe.pdf', 2048);
       window.fixture.holdNextUrl('/w/probe.pdf');
       window.fixture.setUrlProbe('/w/probe.pdf');
     });
@@ -1074,6 +1077,272 @@ try {
     assert.equal(frame.sandbox, '', 'non-PDF Content-Type gets the host empty sandbox attribute');
     assert.equal(frame.referrerPolicy, 'no-referrer');
     assert.equal(frame.urlCalls, 1);
+  });
+
+  // R108 R2 (240-P-r2): the real host FileHandle keeps ONE currentUrl slot and its
+  // createUrl() unconditionally releases whichever URL is current when a call finishes.
+  // Overlapping plugin file.url() calls can therefore revoke the Blob URL currently shown.
+  // The plugin controller must keep at most one outstanding file.url() and only read the
+  // latest revision serially, so every final displayed Blob URL stays live.
+  await test('R108 R2 T1 真实浏览器：小 PDF 连续保存 B→C 严格单飞，旧慢请求不撤销最终显示的 Blob URL', async () => {
+    const path = '/w/t1-race.pdf';
+    await page.evaluate((path) => {
+      window.fixture.setPlatform('web');
+      window.fixture.setCompact(false);
+      window.fixture.setPaneWidth(null);
+      const record = window.fixture.files.get(path);
+      record.deleted = false;
+      record.size = 1024;
+      record.urlCalls = 0;
+      record.urlInFlight = 0;
+      record.maxUrlInFlight = 0;
+      record.currentUrl = null;
+      record.urlCallLog.length = 0;
+      record.releasedUrls.length = 0;
+      window.fixture.releaseHeldUrl(path);
+      window.fixture.resetUrlCalls();
+      window.fixture.switchFile(path);
+    }, path);
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    const initialSrc = await page.getAttribute('iframe[data-testid="file-open-preview"]', 'src');
+    assert.ok(initialSrc && initialSrc.startsWith('blob:'), 'the initial under-limit revision A renders its Blob URL');
+    // Revision B: hold this first refresh call in flight (slow).
+    await page.evaluate((path) => {
+      window.fixture.holdNextUrl(path);
+      const bytesB = new TextEncoder().encode('%PDF-1.4\n% R108 R2 T1 slow B revision\n%%EOF');
+      window.fixture.changeFile(path, bytesB, 2048);
+    }, path);
+    await page.waitForFunction((path) => {
+      const record = window.fixture.files.get(path);
+      return record.urlCalls === 2 && record.urlInFlight === 1;
+    }, path);
+    // Revision C arrives while B is still pending. C would complete immediately if called.
+    await page.evaluate((path) => {
+      const bytesC = new TextEncoder().encode('%PDF-1.4\n% R108 R2 T1 fast C revision\n%%EOF');
+      window.fixture.changeFile(path, bytesC, 3072);
+    }, path);
+    await page.waitForTimeout(220);
+    // Release the slow B call: it must be discarded, then C is read once as the sole trailing call.
+    await page.evaluate((path) => window.fixture.releaseHeldUrl(path), path);
+    await page.waitForFunction(({ path, previous }) => {
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      const src = iframe?.getAttribute('src') ?? null;
+      return !!src && src !== previous && window.fixture.files.get(path).urlInFlight === 0;
+    }, { path, previous: initialSrc });
+    await page.waitForTimeout(250);
+    const final = await page.evaluate(async (path) => {
+      const record = window.fixture.files.get(path);
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      const src = iframe?.getAttribute('src') ?? null;
+      let blobReadable = false;
+      let text = '';
+      try {
+        const response = await fetch(src);
+        text = await response.text();
+        blobReadable = response.ok;
+      } catch {
+        blobReadable = false;
+      }
+      return {
+        src,
+        blobReadable,
+        showsC: text.includes('R108 R2 T1 fast C revision'),
+        urls: [...record.releasedUrls],
+        currentUrl: record.currentUrl?.url ?? null,
+        currentUrlLive: record.currentUrl?.live ?? null,
+        urlCalls: record.urlCalls,
+        maxInFlight: record.maxUrlInFlight,
+        inFlight: record.urlInFlight,
+        callRevisions: record.urlCallLog.map((call) => call.revision),
+      };
+    }, path);
+    const summary = { maxInFlight: final.maxInFlight, urlCalls: final.urlCalls, callRevisions: final.callRevisions, displayedUrlReleased: final.urls.includes(final.src), blobReadable: final.blobReadable, currentMatchesDisplayed: final.currentUrl === final.src, showsC: final.showsC };
+    assert.ok(
+      final.maxInFlight === 1
+      && final.inFlight === 0
+      && final.urlCalls === 3
+      && JSON.stringify(final.callRevisions) === JSON.stringify([0, 1, 2])
+      && final.currentUrl === final.src
+      && final.currentUrlLive === true
+      && !final.urls.includes(final.src)
+      && final.blobReadable
+      && final.showsC,
+      `T1 real-browser single-flight failed (maxInFlight must be 1; the displayed final C Blob URL must be live and readable): ${JSON.stringify({ ...summary, released: final.urls, currentUrl: final.currentUrl })}`,
+    );
+  });
+
+  await test('R108 R2 T2 真实浏览器：大 PDF 手动加载在途关闭再立即重开严格单飞，最终 Blob URL 未被撤销且无需第二次读取', async () => {
+    const path = '/w/t2-manual.pdf';
+    await page.evaluate((path) => {
+      window.fixture.setPlatform('web');
+      window.fixture.setCompact(false);
+      window.fixture.setPaneWidth(null);
+      const record = window.fixture.files.get(path);
+      record.deleted = false;
+      record.size = 20 * 1024 * 1024 + 1;
+      record.urlCalls = 0;
+      record.urlInFlight = 0;
+      record.maxUrlInFlight = 0;
+      record.currentUrl = null;
+      record.urlCallLog.length = 0;
+      record.releasedUrls.length = 0;
+      window.fixture.releaseHeldUrl(path);
+      window.fixture.resetUrlCalls();
+      window.fixture.switchFile(path);
+    }, path);
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    await page.evaluate((path) => window.fixture.holdNextUrl(path), path);
+    await pressButton('加载 PDF 预览');
+    await page.waitForFunction((path) => {
+      const record = window.fixture.files.get(path);
+      return record.urlCalls === 1 && record.urlInFlight === 1;
+    }, path);
+    await pressButton('关闭预览');
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    // Immediately re-approve while the first host URL call is still in flight.
+    await pressButton('加载 PDF 预览');
+    await page.waitForTimeout(220);
+    const during = await page.evaluate((path) => {
+      const record = window.fixture.files.get(path);
+      return { urlCalls: record.urlCalls, maxInFlight: record.maxUrlInFlight, inFlight: record.urlInFlight };
+    }, path);
+    // Release the single original call. The file did not change and approval is active again,
+    // so the serial controller can reuse that result without ever overlapping a second call.
+    await page.evaluate((path) => window.fixture.releaseHeldUrl(path), path);
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    await page.waitForTimeout(260);
+    const final = await page.evaluate(async (path) => {
+      const record = window.fixture.files.get(path);
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      const src = iframe?.getAttribute('src') ?? null;
+      let blobReadable = false;
+      try {
+        const response = await fetch(src);
+        await response.text();
+        blobReadable = response.ok;
+      } catch {
+        blobReadable = false;
+      }
+      return {
+        src,
+        blobReadable,
+        urls: [...record.releasedUrls],
+        currentUrl: record.currentUrl?.url ?? null,
+        currentUrlLive: record.currentUrl?.live ?? null,
+        urlCalls: record.urlCalls,
+        maxInFlight: record.maxUrlInFlight,
+        inFlight: record.urlInFlight,
+        closeButtons: document.querySelectorAll('[role="button"][aria-label="关闭预览"]').length,
+      };
+    }, path);
+    const summary = { during, maxInFlight: final.maxInFlight, urlCalls: final.urlCalls, displayedUrlReleased: final.urls.includes(final.src), blobReadable: final.blobReadable, currentMatchesDisplayed: final.currentUrl === final.src };
+    assert.ok(
+      final.maxInFlight === 1
+      && final.inFlight === 0
+      && final.urlCalls === 1
+      && final.currentUrl === final.src
+      && final.currentUrlLive === true
+      && !final.urls.includes(final.src)
+      && final.blobReadable
+      && final.closeButtons === 1,
+      `T2 real-browser single-flight failed (close + immediate re-approve must not overlap a second file.url or revoke the final Blob URL): ${JSON.stringify({ ...summary, released: final.urls, currentUrl: final.currentUrl })}`,
+    );
+    assert.ok(during.urlCalls === 1 && during.maxInFlight === 1 && during.inFlight === 1, `during the pending re-approval only the original call may exist: ${JSON.stringify(during)}`);
+    await pressButton('关闭预览');
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]', { state: 'detached' });
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+  });
+
+  await test('R108 R2 T3 真实浏览器：读取在途跨门限后又变小，不并发不读超限版本，尾随读取后的最终 Blob URL 有效', async () => {
+    const path = '/w/t3-inflight.pdf';
+    await page.evaluate((path) => {
+      window.fixture.setPlatform('web');
+      window.fixture.setCompact(false);
+      window.fixture.setPaneWidth(null);
+      const record = window.fixture.files.get(path);
+      record.deleted = false;
+      record.size = 1024;
+      record.urlCalls = 0;
+      record.urlInFlight = 0;
+      record.maxUrlInFlight = 0;
+      record.currentUrl = null;
+      record.urlCallLog.length = 0;
+      record.releasedUrls.length = 0;
+      window.fixture.releaseHeldUrl(path);
+      window.fixture.resetUrlCalls();
+      window.fixture.holdNextUrl(path);
+      window.fixture.switchFile(path);
+    }, path);
+    await page.waitForFunction((path) => {
+      const record = window.fixture.files.get(path);
+      return record.urlCalls === 1 && record.urlInFlight === 1;
+    }, path);
+    assert.ok(await page.locator('[data-loading]').count() >= 1, 'the initial under-limit read is visibly in flight');
+    // Grow past the gate while the initial read is still pending: zero new reads.
+    await page.evaluate((path) => window.fixture.emitChanged(path, 20 * 1024 * 1024 + 1), path);
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    const over = await page.evaluate((path) => {
+      const record = window.fixture.files.get(path);
+      return { urlCalls: record.urlCalls, maxInFlight: record.maxUrlInFlight, inFlight: record.urlInFlight };
+    }, path);
+    assert.equal(over.urlCalls, 1, `the over-limit revision triggers ZERO reads: ${JSON.stringify(over)}`);
+    // Shrink back under the limit while the original call is STILL pending: no overlap allowed.
+    await page.evaluate((path) => window.fixture.emitChanged(path, 2048), path);
+    await page.waitForTimeout(220);
+    const during = await page.evaluate((path) => {
+      const record = window.fixture.files.get(path);
+      return { urlCalls: record.urlCalls, maxInFlight: record.maxUrlInFlight, inFlight: record.urlInFlight, iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length };
+    }, path);
+    // Release the original call. Only now may one trailing read for the latest small revision start.
+    await page.evaluate((path) => window.fixture.releaseHeldUrl(path), path);
+    await page.waitForFunction((path) => {
+      const record = window.fixture.files.get(path);
+      return record.urlInFlight === 0 && record.urlCalls === 2;
+    }, path);
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    await page.waitForTimeout(260);
+    const final = await page.evaluate(async (path) => {
+      const record = window.fixture.files.get(path);
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      const src = iframe?.getAttribute('src') ?? null;
+      let blobReadable = false;
+      try {
+        const response = await fetch(src);
+        await response.text();
+        blobReadable = response.ok;
+      } catch {
+        blobReadable = false;
+      }
+      return {
+        src,
+        blobReadable,
+        urls: [...record.releasedUrls],
+        currentUrl: record.currentUrl?.url ?? null,
+        currentUrlLive: record.currentUrl?.live ?? null,
+        urlCalls: record.urlCalls,
+        maxInFlight: record.maxUrlInFlight,
+        inFlight: record.urlInFlight,
+        callRevisions: record.urlCallLog.map((call) => call.revision),
+        callSizes: record.urlCallLog.map((call) => call.size),
+        text: document.getElementById('root').textContent ?? '',
+      };
+    }, path);
+    const summary = { over, during, maxInFlight: final.maxInFlight, urlCalls: final.urlCalls, callRevisions: final.callRevisions, callSizes: final.callSizes, displayedUrlReleased: final.urls.includes(final.src), blobReadable: final.blobReadable, currentMatchesDisplayed: final.currentUrl === final.src };
+    assert.ok(
+      final.maxInFlight === 1
+      && final.inFlight === 0
+      && final.urlCalls === 2
+      && JSON.stringify(final.callRevisions) === JSON.stringify([0, 2])
+      && !final.callRevisions.includes(1)
+      && !final.callSizes.includes(20 * 1024 * 1024 + 1)
+      && final.currentUrl === final.src
+      && final.currentUrlLive === true
+      && !final.urls.includes(final.src)
+      && final.blobReadable
+      && final.text.includes('t3-inflight.pdf'),
+      `T3 real-browser single-flight failed (no over-limit read, maxInFlight=1, final trailing Blob URL live): ${JSON.stringify({ ...summary, released: final.urls, currentUrl: final.currentUrl })}`,
+    );
+    assert.ok(during.urlCalls === 1 && during.maxInFlight === 1 && during.inFlight === 1 && during.iframes === 0, `while the old call is still pending the shrunk revision waits without overlapping or showing a stale frame: ${JSON.stringify(during)}`);
   });
 
   await test('全程零页面错误', async () => {
