@@ -790,3 +790,161 @@ test('EMAIL-01 (215-A) updated by 229-1 U2: asset multipliers are masked; exact 
     assert.equal(sanitizeUiErrorMessage(out), out, `idempotent readable text: ${raw}`);
   }
 });
+
+// ---------------------------------------------------------------------------
+// R135 r2 (242-MFO-r135-rev): REV-04 paseo://app blob origin + REV-06 four-slash UNC file URLs.
+// ---------------------------------------------------------------------------
+
+async function withSimulatedLocation(location, run) {
+  const hadOwn = Object.prototype.hasOwnProperty.call(globalThis, 'location');
+  const previous = hadOwn ? Object.getOwnPropertyDescriptor(globalThis, 'location') : undefined;
+  Object.defineProperty(globalThis, 'location', { value: location, configurable: true, writable: true });
+  try {
+    return await run();
+  } finally {
+    if (hadOwn && previous) Object.defineProperty(globalThis, 'location', previous);
+    else delete globalThis.location;
+  }
+}
+
+test('R135-REV-04: isTrustedBlobUrl accepts trusted blob protocols without a page origin and enforces strict canonical same-origin when given one', async () => {
+  const mod = await import('../shared/file-actions.ts');
+  assert.equal(typeof mod.isTrustedBlobUrl, 'function', 'isTrustedBlobUrl(rawUrl, pageOrigin?) is exported for contract tests');
+  const { isTrustedBlobUrl } = mod;
+  const paseoBlob = 'blob:paseo://app/550e8400-e29b-41d4-a716-446655440000';
+  const httpsBlob = 'blob:https://app.example/550e8400-e29b-41d4-a716-446655440000';
+  const httpBlob = 'blob:http://127.0.0.1:3000/550e8400-e29b-41d4-a716-446655440000';
+
+  // No page origin: allow only valid trusted protocols with a non-empty path id.
+  for (const url of [paseoBlob, httpsBlob, httpBlob, 'blob:paseo://app/uuid-123', 'blob:https://app.example/a_b~c.d-e']) {
+    assert.equal(isTrustedBlobUrl(url), true, `trusted protocol without page origin: ${url}`);
+    assert.equal(isTrustedBlobUrl(url, undefined), true, `explicit undefined page origin: ${url}`);
+  }
+  for (const url of [
+    'blob:null/550e8400-e29b-41d4-a716-446655440000',
+    'blob:paseo://evil/uuid',
+    'blob:paseo://app.evil/uuid',
+    'blob:paseo://app:123/uuid',
+    'blob:paseo://app/',
+    'blob:paseo://app',
+    'blob:paseo://app/uuid/extra',
+    'blob:paseo://app/uuid?x=1',
+    'blob:paseo://app/uuid#frag',
+    'blob:paseo://app/ uuid',
+    'blob:paseo://app/uuid\n',
+    'blob:paseo://app/uuid\t',
+    'blob:paseo://app/uuid\\evil',
+    'blob:https:///uuid',
+    'blob:https://app.example/',
+    'blob:https://app.example',
+    'blob:https://app.example/uuid/more',
+    'blob:https://app.example/uuid?x=1',
+    'blob:https://user:pass@app.example/uuid',
+    'blob:abc',
+    'blob:',
+    'blob:ftp://app.example/uuid',
+    'blob:file:///tmp/uuid',
+    'blob:javascript:alert(1)',
+    'blob:data:text/html,<script>alert(1)</script>',
+    ' blob:paseo://app/uuid',
+    'blob:paseo://app/uuid ',
+    'https://app.example/uuid',
+  ]) {
+    assert.equal(isTrustedBlobUrl(url), false, `fail-closed without page origin: ${JSON.stringify(url)}`);
+  }
+
+  // Valid page origins force strict same-origin equality, including the desktop paseo://app origin.
+  assert.equal(isTrustedBlobUrl(paseoBlob, 'paseo://app'), true);
+  assert.equal(isTrustedBlobUrl(paseoBlob, 'paseo://app/'), true, 'page origin trailing slash canonicalizes');
+  for (const url of [httpsBlob, httpBlob, 'blob:paseo://app.evil/uuid', 'blob:paseo://evil/uuid']) {
+    assert.equal(isTrustedBlobUrl(url, 'paseo://app'), false, `paseo://app page rejects every cross-origin blob: ${url}`);
+  }
+  assert.equal(isTrustedBlobUrl(httpsBlob, 'https://app.example'), true);
+  assert.equal(isTrustedBlobUrl(httpsBlob, 'https://app.example:443'), true, 'default https port canonicalizes to same origin');
+  for (const url of [paseoBlob, httpBlob, 'blob:https://evil.example/uuid', 'blob:http://app.example/uuid', 'blob:https://app.example:8443/uuid']) {
+    assert.equal(isTrustedBlobUrl(url, 'https://app.example'), false, `https://app.example page rejects cross-origin ${url}`);
+  }
+  assert.equal(isTrustedBlobUrl(httpBlob, 'http://127.0.0.1:3000'), true);
+  assert.equal(isTrustedBlobUrl('blob:http://127.0.0.1:3001/uuid', 'http://127.0.0.1:3000'), false, 'different port is cross-origin');
+  assert.equal(isTrustedBlobUrl('blob:https://127.0.0.1:3000/uuid', 'http://127.0.0.1:3000'), false, 'different scheme is cross-origin');
+
+  // Opaque/invalid explicit page origins fail closed rather than silently skipping comparison.
+  for (const badOrigin of ['null', '', '   ', 'paseo://evil', 'paseo://app:123', 'javascript:alert(1)', 'not an origin']) {
+    assert.equal(isTrustedBlobUrl(paseoBlob, badOrigin), false, `invalid page origin fails closed: ${JSON.stringify(badOrigin)}`);
+    assert.equal(isTrustedBlobUrl(httpsBlob, badOrigin), false, `invalid page origin fails closed for https blob: ${JSON.stringify(badOrigin)}`);
+  }
+});
+
+test('R135-REV-04: previewLocalFile on a desktop paseo://app page rejects cross-origin blob:https://evil.com (no fail-open) and accepts same-origin blob:paseo://app', async () => {
+  const sameOrigin = 'blob:paseo://app/550e8400-e29b-41d4-a716-446655440000';
+  const crossOrigin = 'blob:https://evil.com/550e8400-e29b-41d4-a716-446655440000';
+  for (const location of [
+    { origin: 'paseo://app', protocol: 'paseo:', host: 'app', href: 'paseo://app/' },
+    // Chromium may serialize a custom scheme's origin as "null"; protocol+host still identifies paseo://app.
+    { origin: 'null', protocol: 'paseo:', host: 'app', href: 'paseo://app/' },
+  ]) {
+    await withSimulatedLocation(location, async () => {
+      // RED on b0d95db: this was accepted (fail-open) on a paseo page because only http(s) pages compared origins.
+      await assert.rejects(
+        previewLocalFile({ url: async () => crossOrigin }),
+        /没有取得此设备上的预览文件/,
+        `paseo page origin ${location.origin} must reject cross-origin ${crossOrigin}`,
+      );
+      // RED on b0d95db: the desktop same-origin paseo blob was rejected because outer URL.origin is "null".
+      assert.equal(await previewLocalFile({ url: async () => sameOrigin }), sameOrigin, `paseo page origin ${location.origin} accepts same-origin paseo blob`);
+      await assert.rejects(previewLocalFile({ url: async () => 'blob:https://app.example/uuid' }), /没有取得此设备上的预览文件/);
+      await assert.rejects(previewLocalFile({ url: async () => 'blob:null/uuid' }), /没有取得此设备上的预览文件/);
+    });
+  }
+  // A normal https page still accepts only its own origin blobs.
+  await withSimulatedLocation({ origin: 'https://app.example', protocol: 'https:', host: 'app.example' }, async () => {
+    assert.equal(await previewLocalFile({ url: async () => 'blob:https://app.example/uuid' }), 'blob:https://app.example/uuid');
+    await assert.rejects(previewLocalFile({ url: async () => crossOrigin }), /没有取得此设备上的预览文件/);
+    await assert.rejects(previewLocalFile({ url: async () => sameOrigin }), /没有取得此设备上的预览文件/);
+  });
+  // An opaque "null" origin on an http(s) page must fail closed, not be reconstructed into a trusted origin.
+  await withSimulatedLocation({ origin: 'null', protocol: 'https:', host: 'app.example' }, async () => {
+    await assert.rejects(previewLocalFile({ url: async () => 'blob:https://app.example/uuid' }), /没有取得此设备上的预览文件/);
+    await assert.rejects(previewLocalFile({ url: async () => sameOrigin }), /没有取得此设备上的预览文件/);
+  });
+});
+
+test('R135-REV-06: four-or-more-slash UNC-style file URLs are rejected while file:///C:, file:///var and file://localhost stay accepted', async () => {
+  const mod = await import('../shared/file-actions.ts');
+  const accepted = [
+    'file:///C:/Users/Ana/report.pdf',
+    'file:///var/tmp/report.pdf',
+    'file://localhost/var/tmp/report.pdf',
+    'file:///tmp/a.pdf',
+  ];
+  const uncRejected = [
+    'file:////evil.example/share/a.pdf',
+    'file:////server/share/a.pdf',
+    'file://///server/share/a.pdf',
+    'file://////evil.example/share/a.pdf',
+    'file:////tmp/a.pdf',
+    'file://localhost//server/share/a.pdf',
+    'file://localhost///evil.example/share/a.pdf',
+  ];
+  for (const url of accepted) {
+    assert.equal(await previewLocalFile({ url: async () => url }), url, `legal absolute local file stays accepted: ${url}`);
+    if (typeof mod.isOnDeviceFileUrl === 'function') {
+      assert.equal(mod.isOnDeviceFileUrl(url), true, `isOnDeviceFileUrl accepts ${url}`);
+    }
+    const calls = [];
+    const share = async (content, options) => { calls.push([content, options]); return { action: 'sharedAction' }; };
+    await shareOnIOS({ name: 'a.pdf', url: async () => url }, share);
+    assert.deepEqual(calls, [[{ url, title: 'a.pdf' }, { subject: 'a.pdf' }]]);
+  }
+  for (const url of uncRejected) {
+    // RED on b0d95db: parsed hostname is empty and pathname starts with "//", so all of these were accepted.
+    await assert.rejects(previewLocalFile({ url: async () => url }), /没有取得此设备上的预览文件/, `preview rejects UNC-style ${url}`);
+    if (typeof mod.isOnDeviceFileUrl === 'function') {
+      assert.equal(mod.isOnDeviceFileUrl(url), false, `isOnDeviceFileUrl rejects UNC-style ${url}`);
+    }
+    const calls = [];
+    const share = async (content, options) => { calls.push([content, options]); return { action: 'sharedAction' }; };
+    await assert.rejects(shareOnIOS({ name: 'a.pdf', url: async () => url }, share), /没有取得此设备上的文件/, `shareOnIOS rejects UNC-style ${url}`);
+    assert.equal(calls.length, 0, `share sheet never called for UNC-style ${url}`);
+  }
+});

@@ -1186,8 +1186,9 @@ try {
       && stale.retryRect && stale.retryRect.width > 0 && stale.retryRect.height >= 52,
       `T1 must fail closed instead of showing rolled-back B, with the observed 3.0 KB gate/size text and a visible retry button: ${JSON.stringify(staleSummary)}`,
     );
-    // One real trusted click on 「重试」: the controller asks the public host readBytes() to
-    // re-adopt the newest C snapshot, then url() mints a fresh C Blob URL.
+    // One real trusted click on 「重试」: ONE public host readBytes() re-adopts the newest C
+    // snapshot and those bytes are served directly as a plugin-owned local Blob URL. Host
+    // url() is never called a second time (R135-REV-01).
     await pressButton('重试');
     await page.waitForSelector('iframe[data-testid="file-open-preview"]');
     await page.waitForFunction(() => !(document.getElementById('root').textContent ?? '').includes('文件已更新'));
@@ -1220,6 +1221,7 @@ try {
         inFlight: record.urlInFlight,
         callRevisions: record.urlCallLog.map((call) => call.revision),
         cached: record.urlCallLog.map((call) => call.cached),
+        readBytesCalls: record.readBytesCalls,
         rootText: document.getElementById('root').textContent ?? '',
         retryButtons: document.querySelectorAll('[role="button"][aria-label="重试"]').length,
       };
@@ -1228,22 +1230,23 @@ try {
     assert.ok(
       final.maxInFlight === 1
       && final.inFlight === 0
-      && final.urlCalls === 4
-      && JSON.stringify(final.callRevisions) === JSON.stringify([0, 1, 1, 2])
-      && JSON.stringify(final.cached) === JSON.stringify([false, false, true, false])
+      && final.urlCalls === 3
+      && JSON.stringify(final.callRevisions) === JSON.stringify([0, 1, 1])
+      && JSON.stringify(final.cached) === JSON.stringify([false, false, true])
+      && final.readBytesCalls === 1
       && final.stat.size === 3072 && final.stat.revision === 2
       && final.src && final.src.startsWith('blob:')
       && final.src !== stale.oldBUrl
-      && final.currentUrl === final.src
+      && final.currentUrl === stale.oldBUrl
       && final.currentUrlLive === true
       && !final.urls.includes(final.src)
-      && final.urls.includes(stale.oldBUrl)
+      && !final.urls.includes(stale.oldBUrl)
       && final.blobReadable
       && final.text.includes(C_MARKER) && !final.text.includes(B_MARKER)
       && final.iframeRect && final.iframeRect.height >= 220 && final.iframeRect.width > 0
       && !final.rootText.includes('文件已更新') && final.retryButtons === 0
       && final.rootText.includes('3.0 KB'),
-      `T1 retry must show the fresh readable C Blob URL and never the discarded B URL: ${JSON.stringify({ ...summary, released: final.urls, currentUrl: final.currentUrl, oldBUrl: stale.oldBUrl })}`,
+      `T1 retry must use ONE readBytes as a local Blob URL showing readable C and never display the discarded host B URL: ${JSON.stringify({ ...summary, readBytesCalls: final.readBytesCalls, released: final.urls, currentUrl: final.currentUrl, oldBUrl: stale.oldBUrl })}`,
     );
   });
 
@@ -1404,6 +1407,7 @@ try {
         callRevisions: record.urlCallLog.map((call) => call.revision),
         callSizes: record.urlCallLog.map((call) => call.size),
         cached: record.urlCallLog.map((call) => call.cached),
+        readBytesCalls: record.readBytesCalls,
       };
     }, path);
     const staleSummary = { maxInFlight: stale.maxInFlight, urlCalls: stale.urlCalls, callRevisions: stale.callRevisions, cached: stale.cached, stat: stale.stat, iframes: stale.iframes };
@@ -1456,6 +1460,7 @@ try {
         callRevisions: record.urlCallLog.map((call) => call.revision),
         callSizes: record.urlCallLog.map((call) => call.size),
         cached: record.urlCallLog.map((call) => call.cached),
+        readBytesCalls: record.readBytesCalls,
         rootText: document.getElementById('root').textContent ?? '',
         retryButtons: document.querySelectorAll('[role="button"][aria-label="重试"]').length,
       };
@@ -1464,24 +1469,25 @@ try {
     assert.ok(
       final.maxInFlight === 1
       && final.inFlight === 0
-      && final.urlCalls === 3
-      && JSON.stringify(final.callRevisions) === JSON.stringify([0, 0, 2])
-      && JSON.stringify(final.cached) === JSON.stringify([false, true, false])
+      && final.urlCalls === 2
+      && JSON.stringify(final.callRevisions) === JSON.stringify([0, 0])
+      && JSON.stringify(final.cached) === JSON.stringify([false, true])
+      && final.readBytesCalls === 1
       && !final.callRevisions.includes(1)
       && !final.callSizes.includes(20 * 1024 * 1024 + 1)
       && final.stat.size === 2048 && final.stat.revision === 2
       && final.src && final.src.startsWith('blob:')
       && final.src !== stale.oldAUrl
-      && final.currentUrl === final.src
+      && final.currentUrl === stale.oldAUrl
       && final.currentUrlLive === true
       && !final.urls.includes(final.src)
-      && final.urls.includes(stale.oldAUrl)
+      && !final.urls.includes(stale.oldAUrl)
       && final.blobReadable
       && final.blobText.includes(C_MARKER)
       && final.iframeRect && final.iframeRect.height >= 220 && final.iframeRect.width > 0
       && final.rootText.includes('t3-inflight.pdf') && final.rootText.includes('2.0 KB')
       && !final.rootText.includes('文件已更新') && final.retryButtons === 0,
-      `T3 retry must show the fresh readable latest small C Blob URL with no over-limit read: ${JSON.stringify({ ...summary, released: final.urls, currentUrl: final.currentUrl })}`,
+      `T3 retry must use ONE readBytes as a readable local latest-small-C Blob URL with no host url() or over-limit read: ${JSON.stringify({ ...summary, readBytesCalls: final.readBytesCalls, released: final.urls, currentUrl: final.currentUrl })}`,
     );
   });
 
@@ -1572,12 +1578,13 @@ try {
       && stale.text.includes('自动预览上限'),
       `the gate must show the newest observed over-limit size 20.00 MB, never the rolled-back 2.0 KB B: ${JSON.stringify(staleSummary)}`,
     );
-    // Explicit approval on the stale-cache gate: public readBytes() advances the host to C first.
+    // Explicit approval on the stale-cache gate: ONE public readBytes() advances the host to C
+    // and those bytes are displayed directly as a plugin-owned local Blob URL (no second url()).
     await pressButton('加载 PDF 预览');
     await page.waitForSelector('iframe[data-testid="file-open-preview"]');
     await page.waitForFunction((path) => {
       const record = window.fixture.files.get(path);
-      return record.urlInFlight === 0 && record.revision === 2 && record.urlCalls === 3;
+      return record.urlInFlight === 0 && record.revision === 2 && record.urlCalls === 2 && record.readBytesCalls === 1;
     }, path);
     await page.waitForTimeout(180);
     const final = await page.evaluate(async (path) => {
@@ -1608,6 +1615,7 @@ try {
         inFlight: record.urlInFlight,
         callRevisions: record.urlCallLog.map((call) => call.revision),
         cached: record.urlCallLog.map((call) => call.cached),
+        readBytesCalls: record.readBytesCalls,
         rootText: document.getElementById('root').textContent ?? '',
         closeButtons: document.querySelectorAll('[role="button"][aria-label="关闭预览"]').length,
         gateButtons: document.querySelectorAll('[role="button"][aria-label="加载 PDF 预览"]').length,
@@ -1616,19 +1624,20 @@ try {
     }, path);
     const summary = { maxInFlight: final.maxInFlight, urlCalls: final.urlCalls, callRevisions: final.callRevisions, cached: final.cached, displayedUrlReleased: final.urls.includes(final.src), blobReadable: final.blobReadable, currentMatchesDisplayed: final.currentUrl === final.src, showsC: final.blobText.includes(C_MARKER), showsB: final.blobText.includes(B_MARKER) };
     assert.ok(
-      final.maxInFlight === 1 && final.inFlight === 0 && final.urlCalls === 3
-      && JSON.stringify(final.callRevisions) === JSON.stringify([0, 1, 2])
-      && JSON.stringify(final.cached) === JSON.stringify([false, false, false])
+      final.maxInFlight === 1 && final.inFlight === 0 && final.urlCalls === 2
+      && JSON.stringify(final.callRevisions) === JSON.stringify([0, 1])
+      && JSON.stringify(final.cached) === JSON.stringify([false, false])
+      && final.readBytesCalls === 1
       && final.stat.size === OVER && final.stat.revision === 2
       && final.src && final.src.startsWith('blob:')
       && final.src !== stale.oldBUrl
-      && final.currentUrl === final.src && final.currentUrlLive === true
-      && !final.urls.includes(final.src) && final.urls.includes(stale.oldBUrl)
+      && final.currentUrl === stale.oldBUrl && final.currentUrlLive === true
+      && !final.urls.includes(final.src) && !final.urls.includes(stale.oldBUrl)
       && final.blobReadable && final.blobText.includes(C_MARKER) && !final.blobText.includes(B_MARKER)
       && final.iframeRect && final.iframeRect.height >= 220 && final.iframeRect.width > 0
       && final.rootText.includes('stale-gate.pdf') && final.rootText.includes('20.00 MB')
       && final.closeButtons === 1 && final.gateButtons === 0 && final.retryButtons === 0,
-      `explicit approval must publish the fresh C URL (never cached B), live and readable: ${JSON.stringify({ ...summary, released: final.urls, currentUrl: final.currentUrl, oldBUrl: stale.oldBUrl })}`,
+      `explicit approval must use ONE readBytes as a fresh readable local C Blob URL (never cached B, no second url): ${JSON.stringify({ ...summary, readBytesCalls: final.readBytesCalls, released: final.urls, currentUrl: final.currentUrl, oldBUrl: stale.oldBUrl })}`,
     );
   });
 
@@ -2167,6 +2176,326 @@ try {
       && done.text.includes('song-b.mp3') && done.text.includes('试听结束')
       && !done.text.includes('音频播放中') && done.noticeCount === 0 && done.disabled !== 'true',
       `after the original playback settles, listening to the new file must work normally: ${JSON.stringify(done)}`,
+    );
+  });
+
+  await test('R135-REV-01 真实浏览器：32 MiB 超限 PDF 过期恢复仅一次 readBytes 生成本地 Blob（不再二次 url 整读），展示最新 C，切换后旧本地 URL 被撤销', async () => {
+    page.setDefaultTimeout(30000);
+    const path = '/w/r2-big-stale.pdf';
+    const BIG = 32 * 1024 * 1024;
+    const C_MARKER = 'R135-REV-01 32MiB latest C';
+    await page.evaluate((path) => {
+      window.fixture.setPlatform('web');
+      window.fixture.setCompact(false);
+      window.fixture.setPaneWidth(null);
+      window.fixture.releaseHeldUrl(path);
+      window.fixture.setPanelMounted(true);
+      const record = window.fixture.files.get(path);
+      window.fixture.resetFile(path, 1024);
+      record.bytes = new TextEncoder().encode('%PDF-1.4\n% R135-REV-01 initial A\n%%EOF');
+      record.urlCalls = 0;
+      record.urlInFlight = 0;
+      record.maxUrlInFlight = 0;
+      record.readBytesCalls = 0;
+      record.currentUrl = null;
+      record.urlCallLog.length = 0;
+      record.releasedUrls.length = 0;
+      window.fixture.resetUrlCalls();
+      window.fixture.switchFile(path);
+    }, path);
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    await page.evaluate((path) => {
+      window.fixture.holdNextUrl(path);
+      window.fixture.changeFile(path, new TextEncoder().encode('%PDF-1.4\n% R135-REV-01 slow B\n%%EOF'), 2048);
+    }, path);
+    await page.waitForFunction((path) => {
+      const record = window.fixture.files.get(path);
+      return record.urlCalls === 2 && record.urlInFlight === 1;
+    }, path);
+    await page.evaluate(({ path, BIG, C_MARKER }) => {
+      const bytesC = new Uint8Array(BIG);
+      const enc = new TextEncoder();
+      bytesC.set(enc.encode(`%PDF-1.4\n% ${C_MARKER}\n`), 0);
+      const tail = enc.encode('\n%%EOF\n');
+      bytesC.set(tail, BIG - tail.length);
+      window.fixture.changeFile(path, bytesC, BIG);
+    }, { path, BIG, C_MARKER });
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    // Release slow B: real adopt(B) rolls public stat back to the old 2 KB B, while 32 MiB C
+    // remains the newest observed snapshot and keeps the confirmation gate (zero auto reads).
+    await page.evaluate((path) => window.fixture.releaseHeldUrl(path), path);
+    await page.waitForFunction((path) => {
+      const record = window.fixture.files.get(path);
+      return record.urlInFlight === 0 && record.size === 2048 && record.revision === 1;
+    }, path);
+    await page.waitForTimeout(180);
+    const before = await page.evaluate((path) => {
+      const record = window.fixture.files.get(path);
+      return {
+        urlCalls: record.urlCalls,
+        readBytesCalls: record.readBytesCalls,
+        currentUrl: record.currentUrl?.url ?? null,
+        stat: { size: record.size, revision: record.revision },
+        latest: { ...record.latest },
+        iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+        rootText: document.getElementById('root').textContent ?? '',
+        gateButtons: document.querySelectorAll('[role="button"][aria-label="加载 PDF 预览"]').length,
+      };
+    }, path);
+    assert.ok(
+      before.urlCalls === 2 && before.readBytesCalls === 0 && before.iframes === 0 && before.gateButtons === 1
+      && before.stat.size === 2048 && before.stat.revision === 1
+      && before.latest.size === BIG && before.latest.revision === 2
+      && before.rootText.includes('32.00 MB') && !before.rootText.includes('2.0 KB'),
+      `32 MiB over-limit gate must show the newest observed size with zero auto readBytes: ${JSON.stringify(before)}`,
+    );
+    // Explicit approval is the only over-limit read trigger. It must transfer the 32 MiB file
+    // ONCE via public readBytes() and serve those bytes from a plugin-owned local Blob URL.
+    // Spy on URL.revokeObjectURL so revocation is asserted by the exact API call, without
+    // deliberately fetching a revoked URL (which would make the browser log a network error).
+    await page.evaluate(() => {
+      window.__r2Revoked = [];
+      window.__r2OrigRevoke = URL.revokeObjectURL;
+      URL.revokeObjectURL = function (url) {
+        window.__r2Revoked.push(url);
+        return window.__r2OrigRevoke.call(URL, url);
+      };
+    });
+    await pressButton('加载 PDF 预览');
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]', { timeout: 30000 });
+    await page.waitForFunction(({ path, BIG }) => {
+      const record = window.fixture.files.get(path);
+      return record.readBytesCalls === 1 && record.revision === 2 && record.size === BIG && record.urlInFlight === 0;
+    }, { path, BIG }, { timeout: 30000 });
+    await page.waitForTimeout(180);
+    const final = await page.evaluate(async ({ path, BIG }) => {
+      const record = window.fixture.files.get(path);
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      const src = iframe?.getAttribute('src') ?? null;
+      const rect = iframe?.getBoundingClientRect();
+      let blobReadable = false;
+      let byteLength = 0;
+      let head = '';
+      let tailText = '';
+      try {
+        const response = await fetch(src);
+        const buffer = await response.arrayBuffer();
+        const view = new Uint8Array(buffer);
+        byteLength = view.byteLength;
+        head = new TextDecoder().decode(view.subarray(0, 96));
+        tailText = new TextDecoder().decode(view.subarray(Math.max(0, view.byteLength - 7)));
+        blobReadable = response.ok && byteLength === BIG;
+      } catch {
+        blobReadable = false;
+      }
+      return {
+        src,
+        blobReadable,
+        byteLength,
+        head,
+        tailText,
+        iframeRect: rect ? { width: rect.width, height: rect.height } : null,
+        callLog: record.urlCallLog.map((call) => ({ id: call.callId, revision: call.revision, size: call.size, cached: call.cached })),
+        urlCalls: record.urlCalls,
+        readBytesCalls: record.readBytesCalls,
+        maxInFlight: record.maxUrlInFlight,
+        inFlight: record.urlInFlight,
+        currentUrl: record.currentUrl?.url ?? null,
+        currentUrlLive: record.currentUrl?.live ?? null,
+        released: [...record.releasedUrls],
+        stat: { size: record.size, revision: record.revision },
+        latest: { ...record.latest },
+        rootText: document.getElementById('root').textContent ?? '',
+        closeButtons: document.querySelectorAll('[role="button"][aria-label="关闭预览"]').length,
+        retryButtons: document.querySelectorAll('[role="button"][aria-label="重试"]').length,
+        localRevokedBeforeSwitch: (window.__r2Revoked ?? []).filter((url) => url === src).length,
+      };
+    }, { path, BIG });
+    const summary = {
+      urlCalls: final.urlCalls, callLog: final.callLog, readBytesCalls: final.readBytesCalls,
+      maxInFlight: final.maxInFlight, currentMatchesDisplayed: final.currentUrl === final.src,
+      blobReadable: final.blobReadable, byteLength: final.byteLength, showsC: final.head.includes(C_MARKER),
+    };
+    // RED on b0d95db: approve() did readBytes()+url() => urlCalls=3 (one extra full 32 MiB host
+    // url read), displayed the host URL, and never created a plugin-owned local Blob.
+    assert.ok(
+      final.urlCalls === 2
+      && JSON.stringify(final.callLog.map((call) => call.revision)) === JSON.stringify([0, 1])
+      && final.readBytesCalls === 1
+      && final.inFlight === 0 && final.maxInFlight === 1
+      && final.src && final.src.startsWith('blob:')
+      && final.src !== final.currentUrl
+      && final.currentUrlLive === true
+      && !final.released.includes(final.src)
+      && final.blobReadable && final.byteLength === BIG
+      && final.head.includes(C_MARKER) && final.tailText === '\n%%EOF\n'
+      && final.iframeRect && final.iframeRect.height >= 220 && final.iframeRect.width > 0
+      && final.stat.size === BIG && final.stat.revision === 2
+      && final.latest.size === BIG && final.latest.revision === 2
+      && final.rootText.includes('r2-big-stale.pdf') && final.rootText.includes('32.00 MB')
+      && final.closeButtons === 1 && final.retryButtons === 0
+      && final.localRevokedBeforeSwitch === 0,
+      `32 MiB stale recovery must do exactly one readBytes transfer and serve the correct local Blob without a second url() read: ${JSON.stringify({ ...summary, src: final.src, currentUrl: final.currentUrl })}`,
+    );
+    const localSrc = final.src;
+    // Retarget to another PDF: old controller stop() must revoke the plugin-owned local Blob URL.
+    await page.evaluate(() => window.fixture.switchFile('/w/r2-other.pdf'));
+    await page.waitForFunction(() => (document.getElementById('root').textContent ?? '').includes('r2-other.pdf'));
+    await page.waitForTimeout(220);
+    const afterSwitch = await page.evaluate((localSrc) => {
+      const revoked = window.__r2Revoked ?? [];
+      const original = window.__r2OrigRevoke;
+      if (original) URL.revokeObjectURL = original;
+      delete window.__r2OrigRevoke;
+      delete window.__r2Revoked;
+      return {
+        revokedCount: revoked.filter((url) => url === localSrc).length,
+        revokedAll: [...revoked],
+        rootText: document.getElementById('root').textContent ?? '',
+      };
+    }, localSrc);
+    assert.equal(afterSwitch.revokedCount, 1, `switching files/unmounting the old panel calls URL.revokeObjectURL exactly once for the old local Blob URL: ${JSON.stringify({ localSrc, revoked: afterSwitch.revokedAll })}`);
+    assert.ok(afterSwitch.rootText.includes('r2-other.pdf'));
+    // Free the 32 MiB fixture buffer for subsequent checks.
+    await page.evaluate((path) => {
+      window.fixture.files.get(path).bytes = new TextEncoder().encode('%PDF-1.4\n%%EOF');
+    }, path);
+    page.setDefaultTimeout(10000);
+  });
+
+  await test('R135-REV-02 真实浏览器：同一 FileHandle Surface 重挂不重叠宿主读取，旧慢 B 结算不撤销新控制器最新 C 的本地 Blob URL', async () => {
+    const path = '/w/r2-remount.pdf';
+    const A_MARKER = 'R135-REV-02 initial A';
+    const B_MARKER = 'R135-REV-02 slow B';
+    const C_MARKER = 'R135-REV-02 latest C bytes';
+    await page.evaluate(({ path, A_MARKER }) => {
+      window.fixture.setPlatform('web');
+      window.fixture.setCompact(false);
+      window.fixture.setPaneWidth(null);
+      window.fixture.releaseHeldUrl(path);
+      window.fixture.setPanelMounted(true);
+      const record = window.fixture.files.get(path);
+      window.fixture.resetFile(path, 1024);
+      record.bytes = new TextEncoder().encode(`%PDF-1.4\n% ${A_MARKER}\n%%EOF`);
+      record.urlCalls = 0;
+      record.urlInFlight = 0;
+      record.maxUrlInFlight = 0;
+      record.readBytesCalls = 0;
+      record.currentUrl = null;
+      record.urlCallLog.length = 0;
+      record.releasedUrls.length = 0;
+      window.fixture.resetUrlCalls();
+      window.fixture.switchFile(path);
+    }, { path, A_MARKER });
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    const initialSrc = await page.getAttribute('iframe[data-testid="file-open-preview"]', 'src');
+    assert.ok(initialSrc && initialSrc.startsWith('blob:'));
+    // Slow B refresh is in flight on the first mounted surface.
+    await page.evaluate(({ path, B_MARKER }) => {
+      window.fixture.holdNextUrl(path);
+      window.fixture.changeFile(path, new TextEncoder().encode(`%PDF-1.4\n% ${B_MARKER}\n%%EOF`), 2048);
+    }, { path, B_MARKER });
+    await page.waitForFunction((path) => {
+      const record = window.fixture.files.get(path);
+      return record.urlCalls === 2 && record.urlInFlight === 1;
+    }, path);
+    // Unmount the real FilePanel surface while the host slow B read is still pending.
+    await page.evaluate(() => window.fixture.setPanelMounted(false));
+    await page.waitForSelector('[data-panel-unmounted]', { state: 'attached' });
+    // Save C while no surface is mounted (the host FileHandle and its pending B read survive).
+    await page.evaluate(({ path, C_MARKER }) => {
+      window.fixture.changeFile(path, new TextEncoder().encode(`%PDF-1.4\n% ${C_MARKER}\n%%EOF`), 3072);
+    }, { path, C_MARKER });
+    // Remount a brand-new real FilePanel / controller on the exact same host handle.
+    await page.evaluate(() => window.fixture.setPanelMounted(true));
+    await page.waitForSelector('[data-testid="plugin-file-panel-safe-area"]');
+    await page.waitForTimeout(260);
+    const during = await page.evaluate((path) => {
+      const record = window.fixture.files.get(path);
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      return {
+        urlCalls: record.urlCalls,
+        inFlight: record.urlInFlight,
+        maxInFlight: record.maxUrlInFlight,
+        readBytesCalls: record.readBytesCalls,
+        currentUrl: record.currentUrl?.url ?? null,
+        iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+        iframeSrc: iframe?.getAttribute('src') ?? null,
+        loading: document.querySelectorAll('[data-loading]').length,
+        rootText: document.getElementById('root').textContent ?? '',
+      };
+    }, path);
+    // Release old slow B. Real host adopt(B) rolls public stat back to rolled-back B and releases
+    // whatever URL occupies its single slot (the old controller's concurrent C URL in old code).
+    await page.evaluate((path) => window.fixture.releaseHeldUrl(path), path);
+    await page.waitForTimeout(520);
+    const probe = async () => page.evaluate(async ({ path, C_MARKER }) => {
+      const record = window.fixture.files.get(path);
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      const src = iframe?.getAttribute('src') ?? null;
+      const rect = iframe?.getBoundingClientRect();
+      let blobReadable = false;
+      let showsC = false;
+      let showsB = false;
+      try {
+        const response = await fetch(src);
+        const text = await response.text();
+        showsC = text.includes(C_MARKER);
+        showsB = text.includes('slow B');
+        blobReadable = response.ok && showsC;
+      } catch {
+        blobReadable = false;
+      }
+      return {
+        src,
+        blobReadable,
+        showsC,
+        showsB,
+        iframeRect: rect ? { width: rect.width, height: rect.height } : null,
+        urlCalls: record.urlCalls,
+        inFlight: record.urlInFlight,
+        maxInFlight: record.maxUrlInFlight,
+        readBytesCalls: record.readBytesCalls,
+        currentUrl: record.currentUrl?.url ?? null,
+        currentUrlLive: record.currentUrl?.live ?? null,
+        released: [...record.releasedUrls],
+        stat: { size: record.size, revision: record.revision },
+        latest: { ...record.latest },
+        rootText: document.getElementById('root').textContent ?? '',
+        iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+      };
+    }, { path, C_MARKER });
+    const final = await probe();
+    await page.waitForTimeout(260);
+    const later = await probe();
+    const summary = { during, final: { ...final, rootText: undefined }, later: { src: later.src, blobReadable: later.blobReadable } };
+    // RED on b0d95db: the remounted controller immediately issued host url call #3 (maxInFlight=2)
+    // and displayed C's host Blob URL; the old B settlement then revoked that displayed URL
+    // (blobReadable=false, record.currentUrl=old B). No plugin-owned readBytes recovery existed.
+    assert.ok(
+      during.urlCalls === 2 && during.inFlight === 1 && during.maxInFlight === 1
+      && during.readBytesCalls === 0 && during.iframes === 0 && during.iframeSrc === null
+      && during.loading >= 1 && during.rootText.includes('r2-remount.pdf'),
+      `the remounted controller must wait serially while the old B read is pending (no second concurrent host call/iframe): ${JSON.stringify({ during, final: summary.final })}`,
+    );
+    assert.ok(
+      final.urlCalls === 2 && final.inFlight === 0 && final.maxInFlight === 1
+      && final.readBytesCalls === 1
+      && final.src && final.src.startsWith('blob:')
+      && final.src !== final.currentUrl
+      && final.currentUrl && final.currentUrl !== initialSrc && final.currentUrl !== final.src && final.currentUrlLive === true
+      && !final.released.includes(final.src)
+      && final.blobReadable && final.showsC && !final.showsB
+      && final.iframeRect && final.iframeRect.height >= 220 && final.iframeRect.width > 0
+      && final.stat.size === 3072 && final.stat.revision === 2
+      && final.latest.size === 3072 && final.latest.revision === 2
+      && final.iframes === 1 && final.rootText.includes('r2-remount.pdf') && final.rootText.includes('3.0 KB'),
+      `after old B settles the remounted controller must show fresh C from one readBytes as a live plugin-owned local Blob: ${JSON.stringify(summary)}`,
+    );
+    assert.ok(
+      later.src === final.src && later.blobReadable && later.showsC && later.urlCalls === 2
+      && later.readBytesCalls === 1 && later.currentUrl === final.currentUrl,
+      `the new controller's C URL must stay live after the old settlement: ${JSON.stringify({ later: { ...later, rootText: undefined }, finalSrc: final.src })}`,
     );
   });
 

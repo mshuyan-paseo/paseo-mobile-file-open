@@ -80,6 +80,8 @@ export type FileRecord = {
   urlCallLog: Array<{ callId: number; revision: number; size: number; cached: boolean }>;
   /** One-shot host read failure (MFO-R46-01): the real host throws a fixed English string. */
   nextReadError: Error | null;
+  /** R135-REV-01: number of public readBytes() calls (each is one full-file host transfer). */
+  readBytesCalls: number;
 };
 
 export const fixture = {

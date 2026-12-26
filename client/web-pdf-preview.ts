@@ -2,7 +2,8 @@ import type { PluginFile } from '@getpaseo/plugin/client';
 import { shouldAutoLoadWebPdf } from '../shared/file-actions.ts';
 
 /**
- * R108 / M1 + R2 + R135 / MFO-1: plugin-owned state machine for a web PDF preview.
+ * R108 / M1 + R2 + R135 / MFO-1 + R135 r2 / REV-01 + REV-02: plugin-owned state machine for
+ * a web PDF preview.
  *
  * The installed Paseo 0.22.4 renderer keeps one FileHandle per target. Its
  * `receive(snapshot)` sets `this.stat = snapshot` BEFORE `emit({type:"changed"})`, and
@@ -21,11 +22,8 @@ import { shouldAutoLoadWebPdf } from '../shared/file-actions.ts';
  * awaited call finishes — it does not check that the finishing call is still the newest
  * revision. Two overlapping `file.url()` calls (B→C saves, or close + immediate
  * re-approve while a manual load is pending) can therefore let the older slow call
- * revoke the newer Blob URL that is on screen. This controller never has more than one
- * outstanding `file.url()` call. Watch events and user intent arriving while a call is
- * in flight only update the desired state; after the one call settles, the controller
- * either reuses its result (unchanged revision, still approved) or starts at most one
- * trailing read for the latest revision. `stop()` makes the eventual settlement inert.
+ * revoke the newer Blob URL that is on screen. At most one read is outstanding for a
+ * controller; `stop()` makes the eventual settlement inert where appropriate.
  *
  * R135 / MFO-1 (faithful host `adopt` rollback): in the real renderer,
  * `readContents()` does `const t = await session.read(target); this.adopt(t); return t`
@@ -36,26 +34,39 @@ import { shouldAutoLoadWebPdf } from '../shared/file-actions.ts';
  * cached old `blob:B` without reading C at all. A controller that only checks
  * `file.size <= 20MB` would publish that old URL as a fresh `ready`.
  *
- * This controller remembers:
- *  - the newest host snapshot observed from watch events / trusted getters
- *    (`observed`, `observedHistory`), including its size (used for the gate, the
- *    displayed size and the auto-load decision so a rolled-back stat never shrinks or
- *    grows the user-facing limit);
- *  - every URL returned by a read that was discarded because it belonged to an older
- *    snapshot (`discardedUrls`).
- * A trailing/current read whose URL is one of those discarded URLs, or whose settlement
- * observes the public stat rolled back after a newer snapshot, is NEVER published as
- * `ready`. It fails closed into an explicit recoverable error asking the user to retry.
+ * R135 r2 / REV-01 (ONE whole-file transfer, never readBytes + url):
+ * The stale-cache recovery is the ONLY place that needs to force the real host to
+ * re-read after its public stat rolled back. The real `PluginFile` exposes no
+ * `refresh()/retry()`; its public `readBytes()` re-enters `readContents()` and
+ * `adopt(latest)`. Instead of discarding those bytes and calling `url()` (which would
+ * transfer the whole file a second time), the controller consumes the bytes returned by
+ * that single public `readBytes()` directly into a plugin-owned local Blob URL
+ * (`URL.createObjectURL(new Blob([bytes], { type: mimeType }))`). `file.url()` is not
+ * called at all for that recovery, so a 32 MiB over-limit file costs exactly one transfer.
+ * The controller strictly tracks every local URL it mints and calls
+ * `URL.revokeObjectURL` when the frame is replaced, retired, errors, is cleared by a
+ * reset/gate/delete, or when `stop()` unmounts the controller. Those local URLs are
+ * never installed in the host `currentUrl` slot and never passed to the host.
+ * `readBytes()` recovery runs only for an explicit user retry/approval after a stale
+ * diagnostic (or for a remounted controller that had to wait behind an older in-flight
+ * read, see REV-02). It never silently bypasses the over-limit gate: an over-limit PDF
+ * stays `gate` with zero reads until the user explicitly approves/retries.
  *
- * The real `PluginFile` exposes no `refresh()`/`retry()` method (the internal
- * FileHandle class has one but the public `file` object does not forward it, and this
- * plugin never touches private fields). It does expose public `readBytes()`, whose
- * `readContents()` re-reads the latest disk snapshot and `adopt()`s it. On an explicit
- * user retry/approval after a stale-cache failure, this controller therefore calls
- * `file.readBytes()` first to let the host advance its rolled-back stat, then calls
- * `file.url()` which can mint the real newest URL. Ordinary errors retry with one plain
- * `file.url()` and never pay for an extra bytes read. If the host still returns the
- * same discarded URL, the controller stays in the fail-closed error state.
+ * R135 r2 / REV-02 (module-level FileHandle lease, generations across remounts):
+ * A React surface unmount/remount (StrictMode, panel refresh, retarget back) creates a
+ * new WebPdfController for the exact same host `PluginFile` object. Per-instance
+ * `inFlight` alone cannot see the old controller's still-pending host `file.url()`:
+ * the new controller could issue a second concurrent call and publish its URL, then the
+ * old call would settle and the host would `release()` the new URL. All controllers for
+ * one handle now share a module-level `WeakMap<PluginFile, FileLeaseState>` lease that
+ * serializes all host reads (`url()` or `readBytes()`) globally for that handle: at most
+ * one outstanding host transfer across any number of controller generations. A new
+ * controller that has to wait behind an older/abandoned owner re-reads the latest bytes
+ * through one public `readBytes()` and publishes a plugin-owned local Blob URL (isolated
+ * from the host slot), so the old settlement's `adopt(B)`/`release()` can never revoke
+ * the new controller's live preview. The lease also carries the shared observation
+ * history/generation and discarded-URL set, so a save with the same size and mtime as
+ * the rolled-back snapshot is still detected across a remount.
  */
 
 export type WebPdfStatus = 'gate' | 'loading' | 'ready' | 'error' | 'deleted';
@@ -87,9 +98,42 @@ type ReadTicket = {
   epoch: number;
   /** The newest observed host snapshot when the read started. */
   started: HostMeta;
+  /** Shared observation generation when the read started (detects same-size/same-mtime saves). */
+  startedSeq: number;
 };
 
-type ReadOutcome = { ok: true; url: string } | { ok: false; error: unknown };
+type ReadOutcome =
+  | { ok: true; url: string; local: boolean }
+  | { ok: false; error: unknown };
+
+/**
+ * Module-level state shared by every WebPdfController instance for the same host
+ * `PluginFile`/`FileHandle`. A `WeakMap<object, …>` keeps it alive only while the handle
+ * is reachable and never exposes/reads private host fields.
+ */
+type FileLeaseWaiter = { controller: WebPdfController; grant: () => void };
+type FileLeaseState = {
+  /** Controller currently performing the one allowed host read, or null. */
+  holder: WebPdfController | null;
+  /** FIFO controllers waiting for the one host-read slot. */
+  waiters: FileLeaseWaiter[];
+  /** Incremented every time a new holder is granted the lease. */
+  generation: number;
+  /** Newest host snapshot observed across all controller generations for this handle. */
+  observed: HostMeta;
+  /** Older observed snapshots kept to recognize a host rollback in the public getters. */
+  observedHistory: HostMeta[];
+  /** Incremented on every observed change event / silent advance, even when size+mtime are identical. */
+  observationSeq: number;
+  /** Host URLs returned by reads discarded as belonging to an older snapshot. */
+  discardedUrls: Set<string>;
+  /** True after an older read's URL was discarded (or a rollback was observed). */
+  staleCacheDetected: boolean;
+};
+
+const fileLeases = new WeakMap<object, FileLeaseState>();
+const MAX_OBSERVED_HISTORY = 64;
+const MAX_DISCARDED_URLS = 24;
 
 /** Fail-closed, recoverable message shown when the host cache returns a discarded old URL. */
 export const WEB_PDF_STALE_ERROR_MESSAGE = '文件已更新，但预览服务仍返回旧缓存内容；请点击“重试”重新读取最新版本。';
@@ -114,6 +158,38 @@ function sameMeta(a: HostMeta, b: HostMeta): boolean {
   return Object.is(a.size, b.size) && a.modifiedAt === b.modifiedAt;
 }
 
+function fileLeaseFor(file: PluginFile): FileLeaseState {
+  let lease = fileLeases.get(file);
+  if (!lease) {
+    const meta = readHostMeta(file);
+    lease = {
+      holder: null,
+      waiters: [],
+      generation: 0,
+      observed: { ...meta },
+      observedHistory: [{ ...meta }],
+      observationSeq: 0,
+      discardedUrls: new Set<string>(),
+      staleCacheDetected: false,
+    };
+    fileLeases.set(file, lease);
+  }
+  return lease;
+}
+
+/** Release the one host-read slot and hand it serially to the next waiting controller. */
+function releaseFileLease(lease: FileLeaseState, controller: WebPdfController): void {
+  if (lease.holder !== controller) return;
+  lease.holder = null;
+  while (lease.waiters.length > 0) {
+    const next = lease.waiters.shift()!;
+    lease.holder = next.controller;
+    lease.generation += 1;
+    next.grant();
+    return;
+  }
+}
+
 export class WebPdfController {
   readonly file: PluginFile;
   private readonly onDeleted: () => void;
@@ -124,34 +200,27 @@ export class WebPdfController {
   private unwatch: (() => void) | null = null;
   /** Incremented by stop(): settlements of reads from a stopped lifecycle never publish or read again. */
   private lifecycle = 0;
-  /** Incremented on every host `changed`/`deleted` notification. */
+  /** Incremented on every host `changed`/`deleted` notification for this controller. */
   private epoch = 0;
-  /** Single-flight lock: true from immediately before `file.url()` until that exact promise settles. */
+  /** This controller's own single-flight flag (from startRead until its host read settles, including lease wait). */
   private inFlight = false;
-  /** Newest host snapshot observed from a trusted watch event or an advance seen through the public getters. */
-  private observed: HostMeta;
-  /** Snapshots this controller has observed in order; any earlier entry reappearing in `file.size` is a host rollback. */
-  private readonly observedHistory: HostMeta[];
-  /** URLs returned by reads discarded as belonging to an older snapshot; never publish these as ready. */
-  private readonly discardedUrls = new Set<string>();
-  /**
-   * True after an older read's URL was discarded (or a rollback was observed). An explicit retry or
-   * approval then asks the public readBytes() to force the host to adopt the latest snapshot first.
-   */
-  private staleCacheDetected = false;
-  private static readonly MAX_OBSERVED_HISTORY = 64;
-  private static readonly MAX_DISCARDED_URLS = 24;
+  /** Shared per-FileHandle lease: observation history, rollback/discard memory and the global read slot. */
+  private readonly lease: FileLeaseState;
+  /** R135-REV-01: Blob URLs minted by this controller from public readBytes() bytes; strictly owned. */
+  private readonly ownedLocalUrls = new Set<string>();
+  /** The local URL currently displayed by the committed `ready` snapshot, if any. */
+  private currentLocalUrl: string | null = null;
+  /** Set when stop() revoked the displayed local URL, so a same-controller restart never shows it. */
+  private revokedLocalForSnapshot = false;
 
   constructor(file: PluginFile, options: WebPdfControllerOptions = {}) {
     this.file = file;
     this.onDeleted = options.onDeleted ?? (() => {});
-    const initialMeta = readHostMeta(file);
-    this.observed = initialMeta;
-    this.observedHistory = [initialMeta];
-    const autoLoad = shouldAutoLoadWebPdf(file.size);
+    this.lease = fileLeaseFor(file);
+    const autoLoad = shouldAutoLoadWebPdf(this.getKnownSize());
     this.desired = autoLoad ? 'auto' : 'gate';
-    // First committed frame: loading only when the very first stat is auto-eligible,
-    // otherwise the confirmation gate. No read happens until start() subscribes.
+    // First committed frame: loading only when the known size is auto-eligible, otherwise the
+    // confirmation gate. No read happens until start() subscribes.
     this.snapshot = autoLoad
       ? { file, status: 'loading', manual: false }
       : { file, status: 'gate', manual: false };
@@ -167,16 +236,17 @@ export class WebPdfController {
   /**
    * R135 MFO-1: size to display for the file (header, gate explanation, limit decision).
    * The host's public stat can roll back to an older snapshot after a slow read settles;
-   * when that happens this still reports the newest snapshot the panel actually observed,
+   * when that happens this still reports the newest snapshot observed for this handle,
    * so an over-limit C is never silently displayed as small rolled-back B (and vice versa).
    * Pure read: safe to call during render.
    */
   getKnownSize(): number {
+    const lease = this.lease;
     const pub = readHostMeta(this.file);
-    const last = this.observed;
+    const last = lease.observed;
     if (sameMeta(pub, last)) return last.size;
-    for (let i = 0; i < this.observedHistory.length - 1; i += 1) {
-      if (sameMeta(this.observedHistory[i]!, pub)) return last.size;
+    for (let i = 0; i < lease.observedHistory.length - 1; i += 1) {
+      if (sameMeta(lease.observedHistory[i]!, pub)) return last.size;
     }
     // Unknown newer metadata seen only through the public getter (no watch event): trust it.
     return pub.size;
@@ -184,19 +254,66 @@ export class WebPdfController {
 
   private publish(patch: SnapshotPatch): void {
     this.snapshot = { file: this.file, ...patch } as WebPdfSnapshot;
+    const snapshot = this.snapshot;
+    if (snapshot.status === 'ready' && this.ownedLocalUrls.has(snapshot.url)) {
+      // A plugin-owned local Blob URL is now on screen: revoke every older local URL and
+      // remember this one as the currently displayed local.
+      for (const url of [...this.ownedLocalUrls]) {
+        if (url !== snapshot.url) this.revokeLocalUrl(url);
+      }
+      this.currentLocalUrl = snapshot.url;
+      this.revokedLocalForSnapshot = false;
+    } else {
+      // Loading/gate/error/deleted or a host-owned URL no longer displays any local URL.
+      // The committed snapshot itself now names a non-local state/URL, so no stale local
+      // frame remains on screen; revoke all owned locals and clear restart bookkeeping.
+      this.revokeAllLocalUrls();
+      this.currentLocalUrl = null;
+      this.revokedLocalForSnapshot = false;
+    }
     for (const listener of [...this.listeners]) listener();
   }
 
+  /** Mint the one plugin-owned local Blob URL from the bytes returned by public readBytes(). */
+  private createLocalBlobUrl(bytes: Uint8Array): string {
+    const mimeCandidate = (this.file as { mimeType?: unknown }).mimeType;
+    const mimeType = typeof mimeCandidate === 'string' && mimeCandidate !== '' ? mimeCandidate : 'application/pdf';
+    // Runtime payload is the Uint8Array bytes; the cast only satisfies the React Native/node
+    // mixed Blob typings (standard Blob accepts BufferSource parts in browsers and Node).
+    // `lastModified` is ignored by standard Blob constructors; it satisfies the mixed RN typing.
+    const blob = new Blob([bytes as unknown as Blob], { type: mimeType, lastModified: Date.now() });
+    const url = URL.createObjectURL(blob);
+    this.ownedLocalUrls.add(url);
+    return url;
+  }
+
+  private revokeLocalUrl(url: string): void {
+    if (!this.ownedLocalUrls.delete(url)) return;
+    if (this.currentLocalUrl === url) this.currentLocalUrl = null;
+    URL.revokeObjectURL(url);
+  }
+
+  private revokeAllLocalUrls(): void {
+    for (const url of [...this.ownedLocalUrls]) this.revokeLocalUrl(url);
+  }
+
   /** Remember a trusted host snapshot, keeping bounded history for rollback detection. */
-  private recordObserved(meta: HostMeta): void {
-    const last = this.observedHistory[this.observedHistory.length - 1];
-    if (!last || !sameMeta(last, meta)) {
-      this.observedHistory.push({ ...meta });
-      if (this.observedHistory.length > WebPdfController.MAX_OBSERVED_HISTORY) {
-        this.observedHistory.splice(0, this.observedHistory.length - WebPdfController.MAX_OBSERVED_HISTORY);
+  private recordObserved(meta: HostMeta, forceAdvance = false): void {
+    const lease = this.lease;
+    const last = lease.observedHistory[lease.observedHistory.length - 1];
+    const changedMeta = !last || !sameMeta(last, meta);
+    if (changedMeta) {
+      lease.observedHistory.push({ ...meta });
+      if (lease.observedHistory.length > MAX_OBSERVED_HISTORY) {
+        lease.observedHistory.splice(0, lease.observedHistory.length - MAX_OBSERVED_HISTORY);
       }
     }
-    this.observed = { ...meta };
+    if (changedMeta || forceAdvance) {
+      lease.observed = { ...meta };
+      lease.observationSeq += 1;
+    } else {
+      lease.observed = { ...meta };
+    }
   }
 
   /**
@@ -205,29 +322,37 @@ export class WebPdfController {
    * If they show an unknown snapshot (a silent newer stat with no watch event), adopt it.
    */
   private resolveLatestMeta(): { meta: HostMeta; rolledBack: boolean } {
+    const lease = this.lease;
     const pub = readHostMeta(this.file);
-    const last = this.observed;
+    const last = lease.observed;
     if (sameMeta(pub, last)) return { meta: last, rolledBack: false };
-    for (let i = 0; i < this.observedHistory.length - 1; i += 1) {
-      if (sameMeta(this.observedHistory[i]!, pub)) return { meta: last, rolledBack: true };
+    for (let i = 0; i < lease.observedHistory.length - 1; i += 1) {
+      if (sameMeta(lease.observedHistory[i]!, pub)) return { meta: last, rolledBack: true };
     }
     this.recordObserved(pub);
     return { meta: pub, rolledBack: false };
   }
 
   private rememberDiscardedUrl(url: string): void {
-    this.discardedUrls.add(url);
-    if (this.discardedUrls.size > WebPdfController.MAX_DISCARDED_URLS) {
-      const oldest = this.discardedUrls.values().next().value;
-      if (oldest !== undefined) this.discardedUrls.delete(oldest);
+    const lease = this.lease;
+    lease.discardedUrls.add(url);
+    if (lease.discardedUrls.size > MAX_DISCARDED_URLS) {
+      const oldest = lease.discardedUrls.values().next().value;
+      if (oldest !== undefined) lease.discardedUrls.delete(oldest);
     }
-    this.staleCacheDetected = true;
+    lease.staleCacheDetected = true;
   }
 
   /** Subscribe to the handle's own watch (never the host hook) and evaluate the initial size. */
   start(): void {
     if (this.active) return;
     this.active = true;
+    if (this.revokedLocalForSnapshot) {
+      // A same-controller restart after stop() revoked a previously displayed local URL:
+      // never show that dead URL again; start from Loading and read through the normal path.
+      this.revokedLocalForSnapshot = false;
+      this.snapshot = { file: this.file, status: 'loading', manual: false };
+    }
     if (!this.unwatch) {
       this.unwatch = this.file.watch((event) => { this.receive(event); });
     }
@@ -236,8 +361,8 @@ export class WebPdfController {
     const { meta } = this.resolveLatestMeta();
     if (shouldAutoLoadWebPdf(meta.size)) {
       this.desired = 'auto';
-      // If an abandoned read from before stop() is still pending, pump() waits for its
-      // settlement: restarting the controller never overlaps a second host file.url().
+      // If an abandoned read from before stop() is still pending (or another controller for the
+      // same handle holds the lease), pump() waits for it: no overlapping host read ever starts.
       this.pump(false);
     } else {
       this.desired = 'gate';
@@ -245,7 +370,7 @@ export class WebPdfController {
     }
   }
 
-  /** Unmount / retarget / platform change: stop listening and make every in-flight settlement stale. */
+  /** Unmount / retarget / platform change: stop listening, make settlements stale, revoke local URLs. */
   stop(): void {
     this.active = false;
     this.lifecycle += 1;
@@ -253,6 +378,13 @@ export class WebPdfController {
       this.unwatch();
       this.unwatch = null;
     }
+    // R135-REV-01: unloading the panel must release every plugin-owned Blob URL. Host URLs are
+    // left to the host's own currentUrl lifecycle (we never own or revoke them).
+    if (this.currentLocalUrl !== null && this.snapshot.status === 'ready' && this.snapshot.url === this.currentLocalUrl) {
+      this.revokedLocalForSnapshot = true;
+    }
+    this.revokeAllLocalUrls();
+    this.currentLocalUrl = null;
   }
 
   /** Explicit user confirmation at the gate; the only path allowed to read an over-limit PDF. */
@@ -262,27 +394,27 @@ export class WebPdfController {
     if (this.inFlight) {
       // The previous call is still settling (e.g. close + immediate re-approve, or the
       // user confirming after an over-limit save while an earlier small read is pending).
-      // Do NOT start a second file.url(): show loading and let settle() decide serially.
+      // Do NOT start a second read(): show loading and let settle() decide serially.
       this.publish({ status: 'loading', manual: true });
       return;
     }
     // If an older slow read already rolled the host cache back, an explicit approval is an
-    // explicit user read: let the public readBytes() advance the host before asking url().
-    this.pump(this.staleCacheDetected);
+    // explicit user read: the single public readBytes() becomes the local Blob preview.
+    this.pump(this.lease.staleCacheDetected);
   }
 
   /**
-   * R135 MFO-2: one-click retry directly from the `error` state. Automatic errors re-read
-   * automatically (and still gate if the newest observed size is over-limit); manual errors
-   * retry as a one-shot approved read without first closing back to the gate. After a
-   * stale-cache failure the retry asks the public readBytes() to force the host to re-adopt
-   * the latest snapshot before url(); ordinary errors only call url() again.
+   * R135 MFO-2 + REV-01: one-click retry directly from the `error` state. Automatic errors
+   * re-read automatically (and still gate if the newest observed size is over-limit); manual
+   * errors retry as a one-shot approved read without first closing back to the gate. After a
+   * stale-cache failure the retry consumes ONE public readBytes() as a local Blob URL;
+   * ordinary errors only call url() again.
    */
   retry(): void {
     if (!this.active || this.snapshot.status !== 'error') return;
     if (this.snapshot.manual) {
       this.desired = 'manual';
-      this.pump(this.staleCacheDetected);
+      this.pump(this.lease.staleCacheDetected);
       return;
     }
     const { meta } = this.resolveLatestMeta();
@@ -292,7 +424,7 @@ export class WebPdfController {
       return;
     }
     this.desired = 'auto';
-    this.pump(this.staleCacheDetected);
+    this.pump(this.lease.staleCacheDetected);
   }
 
   /** Explicit close of a manually approved preview: drop the frame/approval without overlapping any read. */
@@ -304,6 +436,7 @@ export class WebPdfController {
 
   private receive(event: { type: string }): void {
     if (!this.active) return;
+    const lease = this.lease;
     if (event.type === 'deleted') {
       this.epoch += 1;
       this.desired = 'deleted';
@@ -314,11 +447,11 @@ export class WebPdfController {
     // A save revokes any manual approval synchronously, before React can commit.
     this.epoch += 1;
     // A fresh watch event means the host installed a new public stat. Trust it as the newest
-    // observed snapshot (even if a rolled-back read is still pending), and clear the stale-cache
-    // recovery flag: the next url() sees a stat key that cannot match the older cached slot.
-    this.staleCacheDetected = false;
+    // observed snapshot (even if size+mtime equal an older revision, the generation advances),
+    // and clear the stale-cache recovery flag: the next host url() sees a new stat key.
+    lease.staleCacheDetected = false;
     const fresh = readHostMeta(this.file);
-    this.recordObserved(fresh);
+    this.recordObserved(fresh, true);
     if (shouldAutoLoadWebPdf(fresh.size)) {
       this.desired = 'auto';
       if (this.inFlight) {
@@ -332,15 +465,17 @@ export class WebPdfController {
         this.pump(false);
       }
     } else {
-      // Over the limit / unknown / negative: no file.url() call is made at all.
+      // Over the limit / unknown / negative: no file.url() or readBytes() call is made at all.
       this.desired = 'gate';
       this.publish({ status: 'gate', manual: false });
     }
   }
 
   /**
-   * Start the desired read only when the single-flight slot is free. `forceRevalidate` is
-   * passed only by explicit user recovery (retry/approval) after a stale-cache failure.
+   * Start the desired read only when this controller's single-flight slot is free. Actual host
+   * I/O additionally waits for the shared per-handle lease inside startRead(). `forceRevalidate`
+   * is passed only by explicit user recovery after a stale-cache failure and selects the single
+   * public readBytes() -> local Blob URL path (never readBytes + url()).
    */
   private pump(forceRevalidate: boolean): void {
     if (!this.active || this.inFlight) return;
@@ -361,54 +496,101 @@ export class WebPdfController {
     if (!this.active || this.inFlight) return;
     this.inFlight = true;
     // Record the newest observed snapshot this read is meant to refresh. After a rollback the
-    // public getters still say B, but the ticket belongs to the latest observed C epoch.
+    // public getters still say B, but the ticket belongs to the latest observed generation.
     this.resolveLatestMeta();
-    const ticket: ReadTicket = { lifecycle: this.lifecycle, epoch: this.epoch, started: { ...this.observed } };
+    const lease = this.lease;
+    const ticket: ReadTicket = {
+      lifecycle: this.lifecycle,
+      epoch: this.epoch,
+      started: { ...lease.observed },
+      startedSeq: lease.observationSeq,
+    };
     // Under-limit refreshes of an already-visible auto preview keep that frame until the
     // refresh settles. A manual/re-approved/errored/gated/first read shows Loading now.
     const keepReady = !manual && this.snapshot.status === 'ready' && !this.snapshot.manual;
     if (!keepReady) this.publish({ status: 'loading', manual });
     void (async () => {
-      let outcome: ReadOutcome;
+      let outcome: ReadOutcome | null = null;
+      let invalid = false;
       try {
-        if (forceRevalidate) {
-          // Public PluginFile.readBytes() -> host readContents() -> session.read(latest) -> adopt().
-          // This is the only public way to make the real host advance its rolled-back stat; the
-          // returned bytes are intentionally discarded (url() below still mints the preview).
-          await this.file.readBytes();
+        // R135-REV-02: module-level lease per FileHandle. Either take the free slot atomically
+        // or queue behind whichever controller (possibly an already-unmounted one) is still
+        // reading this handle. No host url()/readBytes() runs until the lease is granted.
+        let waitedForOtherController = false;
+        if (lease.holder === null) {
+          lease.holder = this;
+          lease.generation += 1;
+        } else {
+          waitedForOtherController = lease.holder !== this;
+          await new Promise<void>((grant) => { lease.waiters.push({ controller: this, grant }); });
+          // releaseFileLease() assigned the slot to this controller before granting.
         }
-        outcome = { ok: true, url: await this.file.url() };
-      } catch (error) {
-        outcome = { ok: false, error };
+        if (!this.active || ticket.lifecycle !== this.lifecycle || ticket.epoch !== this.epoch) {
+          // Stopped/superseded while waiting in the queue: never perform host I/O; the finally
+          // block releases the granted slot to the next waiter and follow-up handles intent.
+          invalid = true;
+        } else {
+          // R135-REV-01: use the single public readBytes() -> local Blob path only when
+          // (a) explicit stale-cache recovery was requested, or (b) this controller had to wait
+          // behind another controller's older read on the same handle (remount race), where the
+          // host cache may be rolled back. Never combine readBytes() with a following url().
+          const useLocalRead = forceRevalidate || waitedForOtherController;
+          try {
+            if (useLocalRead) {
+              // Public PluginFile.readBytes() -> host readContents() -> session.read(latest) -> adopt().
+              // These bytes ARE the preview payload; they are never discarded for a second read.
+              const bytes = await this.file.readBytes();
+              const url = this.createLocalBlobUrl(bytes);
+              outcome = { ok: true, url, local: true };
+            } else {
+              outcome = { ok: true, url: await this.file.url(), local: false };
+            }
+          } catch (error) {
+            outcome = { ok: false, error };
+          }
+        }
+      } finally {
+        this.inFlight = false;
+        releaseFileLease(lease, this);
       }
-      // Release the single-flight lock exactly when this one host call settles.
-      this.inFlight = false;
-      this.settle(ticket, outcome);
+      if (invalid) {
+        if (this.active) this.followLatestAfterStaleSettlement();
+        return;
+      }
+      if (outcome !== null) this.settle(ticket, outcome);
     })();
   }
 
   private settle(ticket: ReadTicket, outcome: ReadOutcome): void {
+    const lease = this.lease;
     const lifecycleMismatch = ticket.lifecycle !== this.lifecycle;
     const epochMismatch = ticket.epoch !== this.epoch;
     if (!this.active || lifecycleMismatch || epochMismatch) {
       // Unmounted/retargeted, restarted, or superseded by a newer save/deletion. Never publish
-      // this abandoned result. A success that genuinely belonged to an older snapshot is also
-      // remembered: the real host just adopted it and may now serve its cached old URL.
+      // this abandoned result. A local URL created for an abandoned read is revoked at once; a
+      // host URL that genuinely belonged to an older snapshot is remembered, because the real
+      // host just adopted it and may now serve its cached old URL.
       if (outcome.ok) {
-        const observedAdvanced = !sameMeta(ticket.started, this.observed);
-        if (epochMismatch || observedAdvanced) this.rememberDiscardedUrl(outcome.url);
+        if (outcome.local) {
+          this.revokeLocalUrl(outcome.url);
+        } else {
+          const observedAdvanced = ticket.startedSeq !== lease.observationSeq || !sameMeta(ticket.started, lease.observed);
+          if (epochMismatch || observedAdvanced) this.rememberDiscardedUrl(outcome.url);
+        }
       }
       if (this.active) this.followLatestAfterStaleSettlement();
       return;
     }
     if (outcome.ok) {
       const url = outcome.url;
-      // R135 MFO-1: the real host `adopt(B)` rolls the public stat back; a trailing url() then
-      // returns the cached blob:B that was already discarded (or the stat itself is visibly
-      // older than the newest observed snapshot). NEVER publish such an old URL as ready.
+      // R135 MFO-1: the real host `adopt(B)` rolls the public stat back; a trailing host url()
+      // then returns the cached blob:B that was already discarded (or the stat itself is visibly
+      // older than the newest observed snapshot). NEVER publish such an old host URL as ready.
+      // A plugin-owned local URL was minted from the fresh bytes of ONE public readBytes(), so
+      // it is not subject to the host slot cache; the rollback flag does not reject it.
       const { meta, rolledBack } = this.resolveLatestMeta();
-      if (this.discardedUrls.has(url) || rolledBack) {
-        this.staleCacheDetected = true;
+      if (!outcome.local && (lease.discardedUrls.has(url) || rolledBack)) {
+        lease.staleCacheDetected = true;
         if (this.desired === 'manual' || this.desired === 'auto') {
           this.publish({ status: 'error', manual: this.desired === 'manual', error: new Error(WEB_PDF_STALE_ERROR_MESSAGE) });
         }
@@ -416,8 +598,9 @@ export class WebPdfController {
       }
       if (this.desired === 'manual') {
         // Reuse the just-settled result when the revision did not change and the user still
-        // approves (including close + immediate re-approve of the same pending load).
-        this.staleCacheDetected = false;
+        // approves (including close + immediate re-approve of the same pending load). A local
+        // fallback published here is owned by this controller until replaced/stopped.
+        lease.staleCacheDetected = false;
         this.publish({ status: 'ready', manual: true, url });
         return;
       }
@@ -425,14 +608,17 @@ export class WebPdfController {
         // Defence in depth for a size change observed only through the public getter.
         if (!shouldAutoLoadWebPdf(meta.size)) {
           this.desired = 'gate';
+          // publish() revokes a just-minted local URL too because gate is not a ready frame.
           this.publish({ status: 'gate', manual: false });
           return;
         }
-        this.staleCacheDetected = false;
+        lease.staleCacheDetected = false;
         this.publish({ status: 'ready', manual: false, url });
         return;
       }
-      // Closed or deleted while pending: the late URL is never displayed or read again.
+      // Closed or deleted while pending: the late URL is never displayed. A fresh local URL
+      // was created solely for this abandoned result, so release it immediately.
+      if (outcome.local) this.revokeLocalUrl(url);
       return;
     }
     const error = outcome.error;
@@ -477,7 +663,8 @@ export class WebPdfController {
       if (this.snapshot.status === 'ready') this.publish({ status: 'loading', manual: false });
       // Trailing reads never force readBytes(): they are an automatic consequence of a stale
       // settlement. If the host answers from its rolled-back cache, settle() fails closed with
-      // the recoverable stale error and only an explicit user retry performs the forced re-read.
+      // the recoverable stale error and only an explicit user retry performs the single-read
+      // local-Blob recovery.
       this.pump(false);
       return;
     }

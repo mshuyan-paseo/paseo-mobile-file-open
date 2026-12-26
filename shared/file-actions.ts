@@ -332,57 +332,123 @@ export function canPreview(kind:PreviewKind|null,platform:ClientPlatform):boolea
   return platform==='web'?kind==='pdf':true;
 }
 
+/** Whitespace/control characters are never valid inside a serialized origin or blob id. */
+const URL_CONTROL_OR_SPACE_RE = /[\u0000-\u0020\u007f-\u009f]/;
+
 /**
- * R135 MFO-4: strict URL grammar instead of string prefixes.
+ * R135 MFO-4 + REV-04: canonicalize a page/blob origin. `paseo://app` is the real
+ * Paseo 0.22.4 desktop production origin (a custom scheme whose WHATWG `.origin` is
+ * "null", so it must be canonicalized explicitly). http(s) origins use the parser's
+ * normalized origin. Opaque ("null"), malformed, credentialed or path-bearing values
+ * are rejected.
+ */
+function canonicalizeTrustedOrigin(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw === '' || raw !== raw.trim() || URL_CONTROL_OR_SPACE_RE.test(raw)) return null;
+  let url: URL;
+  try { url = new URL(raw); } catch { return null; }
+  if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') return null;
+  if (url.protocol === 'http:' || url.protocol === 'https:') {
+    if (!url.hostname || url.origin === 'null') return null;
+    if (url.pathname !== '' && url.pathname !== '/') return null;
+    return url.origin;
+  }
+  if (url.protocol === 'paseo:') {
+    if (url.hostname !== 'app' || url.port !== '') return null;
+    if (url.pathname !== '' && url.pathname !== '/') return null;
+    return 'paseo://app';
+  }
+  return null;
+}
+
+/** The page origin when one exists (custom paseo://app falls back to protocol + host). */
+function currentPageOrigin(): string | undefined {
+  const location = (globalThis as { location?: { origin?: unknown; protocol?: unknown; host?: unknown } }).location;
+  if (!location) return undefined;
+  if (typeof location.origin === 'string' && location.origin !== '' && location.origin !== 'null') return location.origin;
+  // Chromium may serialize the custom paseo scheme's origin as "null" even though the desktop
+  // production page is the standard paseo://app origin; reconstruct only that exact origin.
+  if (location.protocol === 'paseo:' && location.host === 'app') return 'paseo://app';
+  if (typeof location.origin === 'string' && location.origin !== '') return location.origin;
+  // A page exists but exposes no usable origin (opaque "null"/empty): fail closed.
+  return 'null';
+}
+
+/**
+ * R135 MFO-4 + REV-06: strict URL grammar instead of string prefixes.
  *
  * `file:` is accepted only for an empty or `localhost` authority carrying an absolute
- * path (WHATWG `new URL` normalizes `file://localhost/...` to an empty hostname). Remote
- * authorities such as `file://evil.example/share/a.pdf` or UNC-style `file://server/...`
- * are remote URIs, not this device's files, and are rejected.
+ * path with a single leading slash (WHATWG `new URL` normalizes `file://localhost/...`
+ * to an empty hostname). Remote authorities such as `file://evil.example/share/a.pdf`
+ * or `file://server/...` are remote URIs, not this device's files. Four-or-more-slash
+ * UNC-style paths such as `file:////evil.example/share/a.pdf` parse to an empty host
+ * but a `//...` pathname; they are network paths and are rejected as well. Legal
+ * `file:///C:/...`, `file:///var/...` and `file://localhost/...` keep working.
  */
-function isOnDeviceFileUrl(raw: string): boolean {
+export function isOnDeviceFileUrl(raw: string): boolean {
+  if (typeof raw !== 'string') return false;
   let url: URL;
   try { url = new URL(raw); } catch { return false; }
   if (url.protocol !== 'file:') return false;
   if (url.hostname !== '' && url.hostname !== 'localhost') return false;
   if (url.username !== '' || url.password !== '') return false;
-  return url.pathname.startsWith('/');
+  if (!url.pathname.startsWith('/') || url.pathname.startsWith('//')) return false;
+  return true;
 }
 
 /**
- * R135 MFO-4: a `blob:` URL is trusted only when it is a well-formed serialization
- * `blob:<http(s) origin>/<non-empty id>`: no opaque `blob:abc`/`blob:null/...`, no
- * javascript/data/file inner schemes, no credentials/query/hash and no malformed triple
- * slash. When the running page has a real http(s) origin, the blob must be same-origin.
+ * R135 MFO-4 + REV-04: explicit `blob:<innerOrigin>/<id>` grammar.
+ *
+ * Accepted inner origins are `paseo://app` (desktop Paseo), `http:` and `https:` with a
+ * syntactically valid authority and non-empty, non-malformed path id. Rejects opaque
+ * `blob:null/...`, `blob:abc`, other schemes (javascript/data/file/ftp), empty ids,
+ * extra path segments, credentials, queries/hashes, whitespace, control characters,
+ * backslashes and malformed `https:///...`. WHATWG cannot compute `.origin` for
+ * `blob:paseo://app/...` (it reports "null"), so the inner serialization is parsed and
+ * canonicalized explicitly instead of trusting the outer `.origin`.
  */
-function isTrustedBlobUrl(raw: string): boolean {
-  let url: URL;
-  try { url = new URL(raw); } catch { return false; }
-  if (url.protocol !== 'blob:') return false;
-  if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') return false;
-  if (url.origin === 'null' || url.origin === '') return false;
-  // The embedded serialized origin + id. Reject malformed "https:///id", missing ids,
-  // userinfo, extra path segments, whitespace or backslashes before asking the parser.
-  const inner = url.pathname;
-  const match = /^(https?):\/\/([^/?#@\\\s]+)\/([^/?#\\\s]+)$/i.exec(inner);
-  if (!match) return false;
-  let innerUrl: URL;
-  try { innerUrl = new URL(inner); } catch { return false; }
-  if (innerUrl.protocol !== 'http:' && innerUrl.protocol !== 'https:') return false;
-  if (innerUrl.username !== '' || innerUrl.password !== '' || innerUrl.search !== '' || innerUrl.hash !== '') return false;
-  if (!innerUrl.hostname || innerUrl.origin === 'null') return false;
-  if (innerUrl.origin !== url.origin) return false;
-  const location = (globalThis as { location?: { origin?: unknown; protocol?: unknown } }).location;
-  if (location && typeof location.origin === 'string' && typeof location.protocol === 'string'
-    && (location.protocol === 'http:' || location.protocol === 'https:') && location.origin !== 'null') {
-    if (innerUrl.origin !== location.origin) return false;
+function parseTrustedBlobUrl(rawUrl: string): { innerOrigin: string } | null {
+  if (typeof rawUrl !== 'string' || !/^blob:/i.test(rawUrl)) return null;
+  if (URL_CONTROL_OR_SPACE_RE.test(rawUrl) || rawUrl.includes('\\')) return null;
+  const innerRaw = rawUrl.slice('blob:'.length);
+  let innerOriginRaw: string;
+  const httpMatch = /^(https?):\/\/([^/?#@\\\s]+)\/([A-Za-z0-9._~-]+)$/i.exec(innerRaw);
+  if (httpMatch) {
+    innerOriginRaw = `${httpMatch[1]}://${httpMatch[2]}`;
+  } else {
+    const paseoMatch = /^paseo:\/\/app\/([A-Za-z0-9._~-]+)$/i.exec(innerRaw);
+    if (!paseoMatch) return null;
+    innerOriginRaw = 'paseo://app';
   }
-  return true;
+  let parsed: URL;
+  try { parsed = new URL(rawUrl); } catch { return null; }
+  if (parsed.protocol !== 'blob:' || parsed.username !== '' || parsed.password !== '' || parsed.search !== '' || parsed.hash !== '') return null;
+  const innerOrigin = canonicalizeTrustedOrigin(innerOriginRaw);
+  if (innerOrigin === null) return null;
+  return { innerOrigin };
+}
+
+/**
+ * R135 MFO-4 + REV-04: trust a `blob:` URL only when its explicit inner origin is one
+ * of the trusted protocols and, when the caller supplies a valid `pageOrigin` (for
+ * example "paseo://app", "https://app.example" or "http://127.0.0.1:3000"), it is
+ * STRICTLY same-origin. Cross-origin blobs on a paseo://app page such as
+ * `blob:https://evil.com/uuid` are rejected (no fail-open); an opaque/invalid supplied
+ * origin fails closed. With no page origin only the trusted protocols with a valid
+ * non-empty path id are allowed.
+ */
+export function isTrustedBlobUrl(rawUrl: string, pageOrigin?: string | null): boolean {
+  const parsed = parseTrustedBlobUrl(rawUrl);
+  if (parsed === null) return false;
+  // No page origin context (e.g. non-browser callers): trusted protocols + grammar only.
+  if (pageOrigin === undefined || pageOrigin === null) return true;
+  const canonicalPage = canonicalizeTrustedOrigin(pageOrigin);
+  if (canonicalPage === null) return false;
+  return parsed.innerOrigin === canonicalPage;
 }
 
 export async function previewLocalFile(file:{url():Promise<string>}):Promise<string>{
   const url=await file.url();
-  if(typeof url!=='string'||!(isOnDeviceFileUrl(url)||isTrustedBlobUrl(url))){
+  if(typeof url!=='string'||!(isOnDeviceFileUrl(url)||isTrustedBlobUrl(url,currentPageOrigin()))){
     throw new Error('没有取得此设备上的预览文件，请重新打开后重试。');
   }
   return url;

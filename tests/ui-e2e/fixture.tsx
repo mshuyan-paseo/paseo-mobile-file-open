@@ -48,6 +48,7 @@ function makeFile(init: { path: string; name: string; extension: string; size: n
     maxUrlInFlight: 0,
     urlCallLog: [],
     nextReadError: null,
+    readBytesCalls: 0,
   };
   fixture.files.set(record.path, record);
   const file = {
@@ -66,6 +67,7 @@ function makeFile(init: { path: string; name: string; extension: string; size: n
       // name assigned — production WebPdfPreview discriminates with `instanceof`.
       if (record.deleted) throw new PluginFileDeletedError("The file was deleted on disk.");
       if (record.nextReadError) { const error = record.nextReadError; record.nextReadError = null; throw error; }
+      record.readBytesCalls += 1;
       // R135 MFO-1: real FileHandle.readBytes() -> readContents() -> session.read(latest) ->
       // adopt(t). The public read therefore adopts the newest disk snapshot, advancing the
       // public stat (and giving url() a key that no longer matches the stale cache slot).
@@ -185,6 +187,10 @@ const staleGatePdf = makeFile({ path: "/w/stale-gate.pdf", name: "stale-gate.pdf
 const retryAutoPdf = makeFile({ path: "/w/retry-auto.pdf", name: "retry-auto.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
 const retryManualPdf = makeFile({ path: "/w/retry-manual.pdf", name: "retry-manual.pdf", extension: "pdf", size: 20 * 1024 * 1024 + 1, mimeType: "application/pdf" });
 const retryMobilePdf = makeFile({ path: "/w/retry-mobile.pdf", name: "retry-mobile.pdf", extension: "pdf", size: 2048, mimeType: "application/pdf" });
+// R135 r2: REV-01 32 MiB stale-gate single-read recovery + local Blob revoke, REV-02 remount race.
+const bigStalePdf = makeFile({ path: "/w/r2-big-stale.pdf", name: "r2-big-stale.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
+const remountRacePdf = makeFile({ path: "/w/r2-remount.pdf", name: "r2-remount.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
+const otherPdf = makeFile({ path: "/w/r2-other.pdf", name: "r2-other.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
 const song = makeFile({ path: "/w/song.mp3", name: "song.mp3", extension: "mp3", size: 1024, mimeType: "audio/mpeg" });
 const songB = makeFile({ path: "/w/song-b.mp3", name: "song-b.mp3", extension: "mp3", size: 1024, mimeType: "audio/mpeg" });
 
@@ -211,6 +217,9 @@ const fileHandles = new Map<string, any>([
   [retryAutoPdf.file.path, retryAutoPdf.file],
   [retryManualPdf.file.path, retryManualPdf.file],
   [retryMobilePdf.file.path, retryMobilePdf.file],
+  [bigStalePdf.file.path, bigStalePdf.file],
+  [remountRacePdf.file.path, remountRacePdf.file],
+  [otherPdf.file.path, otherPdf.file],
   [song.file.path, song.file],
   [songB.file.path, songB.file],
 ]);
@@ -238,8 +247,11 @@ const playAudio = async (audio: { base64: string; mimeType: string }) => {
 
 // ---- fixture controls ----
 let version = 0;
+let panelMounted = true;
 const bump = () => { version += 1; fixture.uiEmitter.emit(); };
 fixture.switchFile = (path: string) => { fixture.currentPath = path; bump(); };
+/** R135-REV-02: unmount/remount the real FilePanel surface for the same host FileHandle. */
+fixture.setPanelMounted = (mounted: boolean) => { panelMounted = mounted; bump(); };
 fixture.setPlatform = (os: "web" | "ios" | "android") => { fixture.platform = os; fixture.platformEmitter.emit(); bump(); };
 fixture.setCompact = (compact: boolean) => { fixture.compact = compact; bump(); };
 fixture.setPaneWidth = (px: number | null) => { fixture.paneWidth = px; bump(); };
@@ -310,6 +322,7 @@ fixture.resetFile = (path: string, size: number) => {
   record.modifiedAt = "2026-12-20T00:00:00Z";
   record.revision = 0;
   record.latest = { size, modifiedAt: record.modifiedAt, revision: 0 };
+  record.readBytesCalls = 0;
 };
 fixture.resetShareCalls = () => { fixture.shareCalls.length = 0; };
 fixture.resetUrlCalls = () => { fixture.fileUrlCalls.length = 0; fixture.useFileUrlHookCalls.length = 0; };
@@ -352,14 +365,16 @@ function App() {
     <div data-host-app style={{ height: "100vh", display: "flex", flexDirection: "column", alignItems: "center", backgroundColor: "#ececec" }}>
       {probeFile ? <UrlProbe file={probeFile} /> : null}
       <div data-pane-bounds style={{ boxSizing: "border-box", width: fixture.paneWidth ?? (fixture.compact ? 420 : 900), height: 800, display: "flex", flexDirection: "column", backgroundColor: "#fff", border: "1px solid #bbb" }}>
-        <PluginFilePanelHost>
-          <FilePanel
-            file={file}
-            theme={theme as any}
-            layout={{ compact: fixture.compact, platform: fixture.platform } as any}
-            playAudio={playAudio}
-          />
-        </PluginFilePanelHost>
+        {panelMounted
+          ? <PluginFilePanelHost>
+              <FilePanel
+                file={file}
+                theme={theme as any}
+                layout={{ compact: fixture.compact, platform: fixture.platform } as any}
+                playAudio={playAudio}
+              />
+            </PluginFilePanelHost>
+          : <div data-panel-unmounted style={{ display: "none" }} />}
       </div>
     </div>
   );

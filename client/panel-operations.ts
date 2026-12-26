@@ -22,26 +22,30 @@ const OPERATIONS: readonly Operation[] = ['share', 'audio', 'preview'];
 export const FILE_DELETED_MESSAGE = '文件已被删除或移动。';
 
 /**
- * R135 MFO-3: module-level ownership of in-flight host audio playback.
+ * R135 MFO-3 + REV-03: module-level atomic ownership of the single audio playback slot.
  *
  * The host `createPlayAudio` API has no stop/cancel handle and its playback is bound to the
  * installation lifetime, not to this file panel's mount. A file switch / unmount therefore
  * cannot stop audio that is already playing in the host; clearing only the panel's own busy
  * flag would forget that playback and let the next file enqueue another one on top of it.
- * These owners deliberately survive `reset()`, `invalidate()`, `handleDeleted()` and even a
- * brand-new panel/operations instance. Ownership starts immediately before `playAudio` is
- * invoked and is released in a `finally` when that exact Promise settles (resolve or reject).
+ *
+ * REV-03 closes the preparation window: the unique slot is acquired atomically at `run()`
+ * entry, BEFORE `readBytes()` suspends, and covers `prepare/read -> playAudio -> settle`
+ * (resolve or reject). It survives `reset()`, `invalidate()`, `handleDeleted()` and even a
+ * brand-new panel/operations instance; a concurrent listen from any other panel is rejected
+ * immediately with the “音频播放中：…” notice instead of entering its own read. The slot is
+ * released once, in the outermost `finally` of the owning `run()` call.
  */
 export type AudioPlaybackSnapshot = {
   readonly active: boolean;
   readonly count: number;
-  /** Names of the files whose host playback has not settled yet. */
+  /** Names of the files that own/prepare the slot or whose host playback has not settled yet. */
   readonly fileNames: readonly string[];
-  /** The actual unsettled host `playAudio` promises. */
+  /** Unsettled lifecycle promises (preparation through host playback) for each owner. */
   readonly pending: readonly Promise<void>[];
 };
 
-type AudioPlaybackOwner = { token: number; fileName: string; pending: Promise<void> };
+type AudioPlaybackOwner = { token: number; fileName: string; completion: Promise<void>; resolve: () => void };
 const EMPTY_AUDIO_PLAYBACK: AudioPlaybackSnapshot = Object.freeze({
   active: false,
   count: 0,
@@ -61,7 +65,7 @@ function refreshAudioPlaybackSnapshot(): void {
         active: true,
         count: owners.length,
         fileNames: owners.map((owner) => owner.fileName),
-        pending: owners.map((owner) => owner.pending),
+        pending: owners.map((owner) => owner.completion),
       };
   for (const listener of [...audioPlaybackListeners]) listener();
 }
@@ -77,20 +81,36 @@ export function subscribeAudioPlayback(listener: () => void): () => void {
   return () => { audioPlaybackListeners.delete(listener); };
 }
 
-/** Whether any host playback started by this plugin runtime is still unsettled. */
+/** Whether any panel currently owns the audio slot (preparing or playing). */
 export function hasActiveAudioPlayback(): boolean {
   return audioPlaybackOwners.size > 0;
 }
 
-function acquireAudioPlayback(fileName: string, pending: Promise<void>): number {
+/**
+ * R135-REV-03: atomically occupy the single audio slot. Returns null when another panel is
+ * still preparing/reading or playing; there is no await between the check and the insert.
+ */
+function tryAcquireAudioPlayback(fileName: string): number | null {
+  if (audioPlaybackOwners.size > 0) return null;
   const token = ++nextAudioPlaybackToken;
-  audioPlaybackOwners.set(token, { token, fileName, pending });
+  let resolve!: () => void;
+  const completion = new Promise<void>((done) => { resolve = done; });
+  audioPlaybackOwners.set(token, { token, fileName, completion, resolve });
   refreshAudioPlaybackSnapshot();
   return token;
 }
 
 function releaseAudioPlayback(token: number): void {
-  if (audioPlaybackOwners.delete(token)) refreshAudioPlaybackSnapshot();
+  const owner = audioPlaybackOwners.get(token);
+  if (!owner) return;
+  audioPlaybackOwners.delete(token);
+  refreshAudioPlaybackSnapshot();
+  owner.resolve();
+}
+
+/** Visible notice text shared by the panel UI and the synchronous busy rejection. */
+function activeAudioBusyNotice(): string {
+  return `音频播放中：${audioPlaybackSnapshot.fileNames.join('、')}（播放结束后可再次试听）`;
 }
 /**
  * What the operations need from the client. Nothing here may describe the file on show: the
@@ -225,13 +245,33 @@ export function createPanelOperations(
   }
 
   async function run(kind: Operation, file: PluginFile): Promise<void> {
-    if (blocked(kind)) return;
+    if (kind === 'audio') {
+      if (blocked('audio')) {
+        // A listen is refused while another owner holds the slot (or this panel's preview is
+        // active). If the slot is occupied, tell this panel synchronously who is playing.
+        if (hasActiveAudioPlayback()) write({ error: '', message: activeAudioBusyNotice() });
+        return;
+      }
+    } else if (blocked(kind)) {
+      return;
+    }
     const current = deps();
     const mine = ++serials[kind];
     const active = () => serials[kind] === mine;
+    // R135-REV-03: atomically claim the global audio slot at entry, before any readBytes await.
+    // The same token is released in this run's outermost finally, covering preparation failure,
+    // playAudio rejection/exception, reset/invalidate/handleDeleted supersession and success.
+    let audioToken: number | null = null;
+    if (kind === 'audio') {
+      audioToken = tryAcquireAudioPlayback(file.name);
+      if (audioToken === null) {
+        write({ error: '', message: activeAudioBusyNotice() });
+        return;
+      }
+    }
     activeOps.add(kind);
-    write({ error: '', message: '', busy: busyState() });
     try {
+      write({ error: '', message: '', busy: busyState() });
       if (kind === 'preview') {
         const url = await previewLocalFile(file);
         if (active()) write({ previewUrl: url, previewOwner: file });
@@ -258,21 +298,9 @@ export function createPanelOperations(
         if (bytes.byteLength > AUDIO_PREVIEW_LIMIT_BYTES) {
           throw new Error(`音频 ${formatFileSize(bytes.byteLength)}，超过 ${formatFileSize(AUDIO_PREVIEW_LIMIT_BYTES)} 的应用内试听上限，请使用“其他应用打开”试听。`);
         }
-        // R135 MFO-3: register ownership before invoking the host. Even if this operation is
-        // superseded by reset/invalidate/handleDeleted while the host is playing, the Promise
-        // stays owned and is released exactly when it settles (success or rejection).
-        let playback: Promise<void>;
-        try {
-          playback = Promise.resolve(playAudio({ base64: toBase64(bytes), mimeType: mime }));
-        } catch (error) {
-          throw error;
-        }
-        const playbackToken = acquireAudioPlayback(file.name, playback);
-        try {
-          await playback;
-        } finally {
-          releaseAudioPlayback(playbackToken);
-        }
+        // R135 MFO-3 + REV-03: the slot acquired at run() entry already covers this host call
+        // and is released by the outermost finally when playAudio settles or throws.
+        await playAudio({ base64: toBase64(bytes), mimeType: mime });
         if (active()) write({ message: '试听结束' });
       }
     } catch (error) {
@@ -287,6 +315,10 @@ export function createPanelOperations(
       }
       if (active()) write({ error: kind === 'audio' ? playbackErrorMessage(error) : sanitizeUiErrorMessage(error) });
     } finally {
+      // R135-REV-03: release the atomic audio slot regardless of outcome or supersession. This
+      // runs before the panel busy-state guard below, so a superseded/unmounted/errored
+      // preparation can never wedge the global slot.
+      if (audioToken !== null) releaseAudioPlayback(audioToken);
       // A superseded operation must not touch the busy lock: whoever superseded
       // it (supersedeAll / dropPreview / handleChanged / handleDeleted) already
       // cleared its entry, and the same kind may now belong to a newer operation

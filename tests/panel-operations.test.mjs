@@ -426,7 +426,8 @@ test('R135 MFO-3: a superseded audio operation keeps host ownership so the new f
   await oldRun;
   await newRun;
   assertIdle(state);
-  assert.equal(state.message, '');
+  assert.match(state.message, /音频播放中：a\.mp3/, 'the blocked attempt leaves the visible audio-playing notice, not an old completion');
+  assert.ok(!state.message.includes('试听结束'), 'the superseded old run never writes its completion message');
   assert.equal(state.error, '');
   assert.equal(played.length, 1);
 
@@ -781,7 +782,7 @@ test('R135 MFO-3: reset and remount keep in-flight audio ownership, block a seco
   assert.equal(played, 1, 'a second listen on the new file must not reach playAudio while the old one is unsettled');
   assertIdle(state2);
   assert.equal(state2.error, '');
-  assert.equal(state2.message, '');
+  assert.match(state2.message, /音频播放中：a\.mp3/, 'R135-REV-03: the blocked new panel is told synchronously which file is playing');
   // Even the reset panel cannot start a duplicate listen on its old/current file.
   await first.operations.run('audio', fileB);
   assert.equal(played, 1, 'the current panel is blocked by the same module-level owner');
@@ -797,7 +798,8 @@ test('R135 MFO-3: reset and remount keep in-flight audio ownership, block a seco
   assert.equal(mod.getAudioPlaybackSnapshot().pending.length, 0);
   assert.ok(notifications.length >= 1 && notifications[notifications.length - 1] === 0, 'subscribers are notified when ownership is released');
   assert.equal(first.state().busy.audio, false);
-  assert.equal(first.state().message, '', 'the superseded run never writes its old completion message into the reset panel');
+  assert.match(first.state().message, /音频播放中：a\.mp3/, 'the reset panel keeps only the informational busy notice from its own blocked attempt');
+  assert.ok(!first.state().message.includes('试听结束'), 'the superseded run never writes its old completion message into the reset panel');
   assert.equal(first.state().error, '');
   await operations2.run('audio', fileB);
   assert.equal(played, 2, 'after settlement the new file can really be played');
@@ -843,6 +845,7 @@ test('R135 MFO-3: invalidate/unmount and a rejecting playAudio keep then release
   await operations2.run('audio', fileB);
   assert.equal(played, 1);
   assertIdle(state2);
+  assert.match(state2.message, /音频播放中：old-voice\.mp3/, 'R135-REV-03: a blocked independent panel gets the audio-playing notice');
 
   // The host rejects the old playback (e.g. decoder error): release happens in finally, and the
   // unmounted/invalidated panel receives neither error nor message.
@@ -855,7 +858,7 @@ test('R135 MFO-3: invalidate/unmount and a rejecting playAudio keep then release
   assert.equal(state.message, '', 'no stale completion message leaks into the invalidated panel');
   assert.equal(state.deleted, false);
   assert.equal(state2.error, '');
-  assert.equal(state2.message, '');
+  assert.match(state2.message, /音频播放中：old-voice\.mp3/, 'the rejected old playback cannot erase the notice already shown to the second panel');
 
   // Ownership is released even after rejection: a new listen is now allowed and its own error is
   // reported only to the active panel through the normal playback error mapping.
@@ -865,4 +868,172 @@ test('R135 MFO-3: invalidate/unmount and a rejecting playAudio keep then release
   assertIdle(state2);
   assert.equal(mod.getAudioPlaybackSnapshot().active, false, 'a rejected new playback also releases ownership');
   assert.equal(mod.getAudioPlaybackSnapshot().count, 0);
+});
+
+test('R135-REV-03: two independent panels racing readBytes cannot overlap playAudio; the atomic slot rejects the second with 音频播放中', async () => {
+  const readA = deferred();
+  const readB = deferred();
+  const playGate = deferred();
+  let readsA = 0;
+  let readsB = 0;
+  const played = [];
+  let stateA = { ...EMPTY_PANEL_STATE };
+  let stateB = { ...EMPTY_PANEL_STATE };
+  const mod = await import('../client/panel-operations.ts');
+  const opsA = createPanelOperations(
+    { get current() { return stateA; }, set(patch) { stateA = { ...stateA, ...patch }; } },
+    () => ({ playAudio: async (audio) => { played.push({ panel: 'A', audio }); return playGate.promise; }, share: null, dismissedAction: undefined }),
+  );
+  const opsB = createPanelOperations(
+    { get current() { return stateB; }, set(patch) { stateB = { ...stateB, ...patch }; } },
+    () => ({ playAudio: async (audio) => { played.push({ panel: 'B', audio }); return playGate.promise; }, share: null, dismissedAction: undefined }),
+  );
+  const fileA = { name: 'panel-a-song.mp3', extension: 'mp3', size: 1024, readBytes: () => { readsA += 1; return readA.promise; } };
+  const fileB = { name: 'panel-b-song.mp3', extension: 'mp3', size: 1024, readBytes: () => { readsB += 1; return readB.promise; } };
+
+  // Panel A enters the audio branch: it must atomically own the single global slot BEFORE its
+  // readBytes() suspends. Panel B is a completely separate panel/operations instance.
+  const runA = opsA.run('audio', fileA);
+  const runB = opsB.run('audio', fileB);
+  // RED on b0d95db: the old ownership was only registered right before playAudio(), so panel B
+  // also entered readBytes() here (readsB=1) and later both called playAudio().
+  const immediate = {
+    owners: mod.getAudioPlaybackSnapshot().count,
+    active: mod.getAudioPlaybackSnapshot().active,
+    fileNames: [...mod.getAudioPlaybackSnapshot().fileNames],
+    readsA,
+    readsB,
+    stateA: { ...stateA, busy: { ...stateA.busy } },
+    stateB: { ...stateB, busy: { ...stateB.busy } },
+    plays: played.length,
+  };
+  assert.equal(immediate.owners, 1, 'the atomic slot is occupied immediately at run() entry, while readBytes is still pending');
+  assert.equal(immediate.active, true);
+  assert.deepEqual(immediate.fileNames, ['panel-a-song.mp3']);
+  assert.equal(immediate.readsA, 1, 'the winner starts exactly one readBytes()');
+  assert.equal(immediate.readsB, 0, 'the second independent panel must not even start readBytes()');
+  assert.equal(immediate.plays, 0);
+  assert.equal(immediate.stateA.busy.audio, true);
+  assertIdle(immediate.stateB);
+  assert.ok(immediate.stateB.message.includes('音频播放中'), `second panel gets the visible notice: ${JSON.stringify(immediate.stateB)}`);
+  assert.ok(immediate.stateB.message.includes('panel-a-song.mp3'), 'the notice names the file whose playback owns the slot');
+  assert.equal(immediate.stateB.error, '', 'a busy rejection is an informational notice, not an error');
+
+  // Winner's bytes arrive and it enters host playAudio, which stays pending.
+  readA.resolve(new Uint8Array([1, 2, 3]));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(played.length, 1);
+  assert.equal(played[0].panel, 'A');
+  assert.equal(played[0].audio.mimeType, 'audio/mpeg');
+  assert.equal(mod.getAudioPlaybackSnapshot().count, 1, 'ownership stays held through readBytes -> playAudio');
+  assert.equal(mod.getAudioPlaybackSnapshot().active, true);
+  assert.equal(mod.getAudioPlaybackSnapshot().pending.length, 1, 'the unsettled lifecycle promise is exposed');
+  assert.equal(typeof mod.getAudioPlaybackSnapshot().pending[0].then, 'function');
+
+  // Another concurrent attempt from panel B while A is playing is also refused synchronously.
+  await opsB.run('audio', fileB);
+  assert.equal(readsB, 0);
+  assert.equal(played.length, 1, 'never a second playAudio while the first panel is playing');
+  assert.ok(stateB.message.includes('音频播放中'));
+  assertIdle(stateB);
+
+  // Only the winner's playAudio promise settling releases the slot.
+  playGate.resolve();
+  await runA;
+  await runB;
+  assert.equal(played.length, 1, 'both racing panels together produced exactly one playAudio call');
+  assert.equal(mod.getAudioPlaybackSnapshot().active, false);
+  assert.equal(mod.getAudioPlaybackSnapshot().count, 0);
+  assert.equal(stateA.message, '试听结束');
+  assert.equal(stateA.error, '');
+  assertIdle(stateA);
+
+  // Panel B can now start normally: its deferred readBytes resolves, then playAudio runs once.
+  readB.resolve(new Uint8Array([4, 5]));
+  const runB2 = opsB.run('audio', fileB);
+  await runB2;
+  assert.equal(readsB, 1, 'after release the second panel may enter readBytes');
+  assert.equal(played.length, 2);
+  assert.equal(played[1].panel, 'B');
+  assert.equal(stateB.message, '试听结束');
+  assert.equal(stateB.error, '');
+  assertIdle(stateB);
+  assert.equal(mod.getAudioPlaybackSnapshot().active, false);
+});
+
+test('R135-REV-03: the atomic audio slot is released on readBytes failure, playAudio rejection, superseded reset and handleDeleted', async () => {
+  const mod = await import('../client/panel-operations.ts');
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  function panel(playAudio) {
+    let state = { ...EMPTY_PANEL_STATE };
+    const operations = createPanelOperations(
+      { get current() { return state; }, set(patch) { state = { ...state, ...patch }; } },
+      () => ({ playAudio, share: null, dismissedAction: undefined }),
+    );
+    return { operations, state: () => state };
+  }
+  const file = (name, readBytes) => ({ name, extension: 'mp3', size: 1024, readBytes });
+
+  // 1. readBytes() rejects before playAudio: the slot must be free for the next panel.
+  const failedRead = panel(async () => { assert.fail('playAudio must not be called after a failed read'); });
+  await failedRead.operations.run('audio', file('bad-read.mp3', async () => { throw new Error('EACCES: permission denied, open \'/music/bad-read.mp3\''); }));
+  assert.equal(mod.getAudioPlaybackSnapshot().active, false, 'a failed readBytes releases the slot');
+  assert.equal(mod.getAudioPlaybackSnapshot().count, 0);
+  assert.ok(failedRead.state().error.includes('权限不足'), 'the active panel still reports the mapped Chinese read error');
+  assertIdle(failedRead.state());
+  let playedAfterFailure = 0;
+  const nextAfterFailure = panel(async () => { playedAfterFailure += 1; });
+  await nextAfterFailure.operations.run('audio', file('good.mp3', async () => new Uint8Array([1])));
+  assert.equal(playedAfterFailure, 1, 'the next panel can play after an earlier read failure');
+  assert.equal(nextAfterFailure.state().message, '试听结束');
+  assert.equal(mod.getAudioPlaybackSnapshot().active, false);
+
+  // 2. host playAudio rejects: active panel maps the error, slot is released for another panel.
+  let rejectPlays = 0;
+  const rejected = panel(async () => { rejectPlays += 1; throw new Error('Playback stopped'); });
+  await rejected.operations.run('audio', file('reject.mp3', async () => new Uint8Array([2])));
+  assert.equal(rejectPlays, 1);
+  assert.equal(rejected.state().error, '播放已停止。');
+  assertIdle(rejected.state());
+  assert.equal(mod.getAudioPlaybackSnapshot().active, false, 'a rejected playAudio releases the slot');
+  let playedAfterReject = 0;
+  const nextAfterReject = panel(async () => { playedAfterReject += 1; });
+  await nextAfterReject.operations.run('audio', file('after-reject.mp3', async () => new Uint8Array([3])));
+  assert.equal(playedAfterReject, 1);
+  assert.equal(nextAfterReject.state().message, '试听结束');
+  assert.equal(mod.getAudioPlaybackSnapshot().active, false);
+
+  // 3. reset() while readBytes is pending supersedes the old panel: when the read finally
+  // resolves the old panel must not call playAudio and must release the slot in its outer finally.
+  const readGate = deferred();
+  let stalePlays = 0;
+  const superseded = panel(async () => { stalePlays += 1; });
+  const oldRun = superseded.operations.run('audio', file('superseded.mp3', () => readGate.promise));
+  assert.equal(mod.getAudioPlaybackSnapshot().count, 1, 'slot held while readBytes pending');
+  superseded.operations.reset();
+  assert.equal(mod.getAudioPlaybackSnapshot().count, 1, 'reset does not silently release a pending preparation');
+  readGate.resolve(new Uint8Array([4]));
+  await oldRun;
+  assert.equal(stalePlays, 0, 'a superseded panel never reaches playAudio after its late readBytes resolves');
+  assert.equal(mod.getAudioPlaybackSnapshot().active, false, 'outer finally releases the slot for a superseded preparation');
+  assert.equal(mod.getAudioPlaybackSnapshot().count, 0);
+
+  // 4. handleDeleted() while readBytes is pending also releases the slot after the operation settles.
+  const deletedReadGate = deferred();
+  let deletedPlays = 0;
+  const deleted = panel(async () => { deletedPlays += 1; });
+  const deletedRun = deleted.operations.run('audio', file('deleted.mp3', () => deletedReadGate.promise));
+  assert.equal(mod.getAudioPlaybackSnapshot().count, 1);
+  deleted.operations.handleDeleted();
+  deletedReadGate.reject(new Error('The file was deleted.'));
+  await deletedRun;
+  assert.equal(deletedPlays, 0);
+  assert.equal(mod.getAudioPlaybackSnapshot().active, false, 'a deletion during readBytes releases the slot');
+  assert.equal(mod.getAudioPlaybackSnapshot().count, 0);
+  let playedAfterDelete = 0;
+  const nextAfterDelete = panel(async () => { playedAfterDelete += 1; });
+  await nextAfterDelete.operations.run('audio', file('after-delete.mp3', async () => new Uint8Array([5])));
+  assert.equal(playedAfterDelete, 1, 'slot is reusable after deletion/cancellation');
+  await settle();
+  assert.equal(mod.getAudioPlaybackSnapshot().active, false);
 });
