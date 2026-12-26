@@ -4,7 +4,7 @@ import type { PluginFile, PluginFilePanelProps } from '@getpaseo/plugin/client';
 import { DocumentFrame, Loading, ScrollView } from '@getpaseo/plugin/client/ui';
 import { audioMime, canPreview, formatFileSize, previewKind, sanitizeUiErrorMessage, type ClientPlatform } from '../shared/file-actions';
 import { WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES } from '../shared/file-actions';
-import { createPanelOperations, EMPTY_PANEL_STATE, FILE_DELETED_MESSAGE, type PanelOperationsDeps, type PanelState } from './panel-operations';
+import { createPanelOperations, EMPTY_PANEL_STATE, FILE_DELETED_MESSAGE, getAudioPlaybackSnapshot, subscribeAudioPlayback, type PanelOperationsDeps, type PanelState } from './panel-operations';
 import { WebPdfController } from './web-pdf-preview';
 
 /** Null when the client has no `playAudio`, which hides the listen button. */
@@ -48,6 +48,9 @@ function useWebPdfController(file: PluginFile, enabled: boolean, onDeleted: (del
     snapshot: enabled ? snapshot : null,
     approve: () => controller.approve(),
     close: () => controller.close(),
+    retry: () => controller.retry(),
+    // R135 MFO-1: newest observed size; never the host's rolled-back public stat.
+    size: controller.getKnownSize(),
   };
 }
 
@@ -82,6 +85,10 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
   const markDeleted=()=>{setDeletedFile(file);handleDeleted();};
   // Plugin-controlled refresh for every web PDF (auto <=20MB and manually approved >20MB).
   const webPdf=useWebPdfController(file,Platform.OS==='web'&&preview==='pdf',markDeleted);
+  // R135 MFO-3: host playback ownership lives at module level and outlives this panel's reset,
+  // invalidation and remount, so every current/new file panel renders the same live status.
+  const audioPlayback=useSyncExternalStore(subscribeAudioPlayback,getAudioPlaybackSnapshot);
+  const audioPlaying=audioPlayback.active;
   useEffect(()=>{
     reset();
     setDeletedFile(null);
@@ -102,6 +109,9 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
   const lgSize=fontSizeOf(theme,'lg',18);
   const smSize=fontSizeOf(theme,'sm',13);
   const muted=theme.colors.foregroundMuted;
+  const audioPlayingNotice=audioPlaying
+    ? <Text style={{color:theme.colors.foreground,fontSize:smSize,lineHeight:20}}>{`音频播放中：${audioPlayback.fileNames.join('、')}（播放结束后可再次试听）`}</Text>
+    : null;
   const button=(label:string,kind:'share'|'audio'|'preview',disabled=false)=>(
     <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled}
       onPress={()=>void run(kind,file)}
@@ -123,19 +133,27 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
           <Text style={{color:theme.colors.foreground,fontSize:baseSize}}>关闭预览</Text>
         </Pressable>}
       </View>
-      <Text style={{color:muted,fontSize:smSize}}>{formatFileSize(file.size)}</Text>
+        <Text style={{color:muted,fontSize:smSize}}>{formatFileSize(webPdf.size)}</Text>
       {!isDeleted && pdf.status==='gate' && <View style={{gap:10}}>
-            <Text style={{color:muted,fontSize:smSize,lineHeight:20}}>此 PDF 超过 {formatFileSize(WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES)} 的网页端自动预览上限，加载预览会经中继传输整个文件。</Text>
+            <Text style={{color:muted,fontSize:smSize,lineHeight:20}}>此 PDF（{formatFileSize(webPdf.size)}）超过 {formatFileSize(WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES)} 的网页端自动预览上限，加载预览会经中继传输整个文件。</Text>
             <Pressable accessibilityRole="button" accessibilityLabel="加载 PDF 预览" onPress={webPdf.approve}
               style={{padding:16,borderRadius:10,borderWidth:1,borderColor:theme.colors.border,minHeight:52,justifyContent:'center'}}>
               <Text style={{color:theme.colors.foreground,fontSize:fontSizeOf(theme,'lg',16),textAlign:'center'}}>加载 PDF 预览</Text>
             </Pressable>
           </View>}
+      {audioPlayingNotice}
       {!isDeleted && pdf.status!=='gate' && pdf.status!=='deleted' && <View style={{flex:1,minHeight:220,borderWidth:1,borderColor:theme.colors.border}}>
         {pdf.status==='loading'
           ? <Loading />
           : pdf.status==='error'
-            ? <Text accessibilityRole="alert" selectable style={{color:theme.colors.statusDanger,fontSize:smSize,padding:12}}>{sanitizeUiErrorMessage(pdf.error)}</Text>
+            ? <View style={{padding:12,gap:12}}>
+                <Text accessibilityRole="alert" selectable style={{color:theme.colors.statusDanger,fontSize:smSize,lineHeight:20}}>{sanitizeUiErrorMessage(pdf.error)}</Text>
+                {/* R135 MFO-2: one-click retry directly from the error state for both automatic and manual reads. */}
+                <Pressable accessibilityRole="button" accessibilityLabel="重试" onPress={webPdf.retry}
+                  style={{padding:16,borderRadius:10,borderWidth:1,borderColor:theme.colors.border,minHeight:52,justifyContent:'center'}}>
+                  <Text style={{color:theme.colors.foreground,fontSize:lgSize,textAlign:'center'}}>重试</Text>
+                </Pressable>
+              </View>
             : <DocumentFrame url={pdf.url} testID="file-open-preview" />}
       </View>}
       {!!(isDeleted ? FILE_DELETED_MESSAGE : message) && <Text style={{color:muted,fontSize:smSize}}>{isDeleted ? FILE_DELETED_MESSAGE : message}</Text>}
@@ -152,6 +170,7 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
     <View style={{flex:1,minHeight:220,borderWidth:1,borderColor:theme.colors.border}}>
       <DocumentFrame url={ownedPreviewUrl} testID="file-open-preview" />
     </View>
+    {audioPlayingNotice}
     {nativeShare && button(busy.share?'正在准备文件…':'使用其他应用打开','share',busy.share)}
     {!!message && <Text style={{color:muted,fontSize:smSize}}>{message}</Text>}
     {!!error && <Text accessibilityRole="alert" selectable style={{color:theme.colors.statusDanger,fontSize:smSize}}>{error}</Text>}
@@ -160,7 +179,8 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
     <Text selectable style={{color:theme.colors.foreground,fontSize:lgSize,fontWeight:'600'}}>{file.name}</Text>
     <Text style={{color:muted,fontSize:baseSize}}>{formatFileSize(file.size)}</Text>
     {preview && button(busy.preview?'正在准备预览…':(preview==='document'?'尝试在 Paseo 内预览':'在 Paseo 内预览'),'preview',busy.preview||busy.audio)}
-    {mime && playAudio && button(busy.audio?'正在读取或播放…':'在 Paseo 内试听','audio',busy.audio||busy.preview)}
+    {audioPlayingNotice}
+    {mime && playAudio && button(busy.audio?'正在读取或播放…':'在 Paseo 内试听','audio',busy.audio||busy.preview||audioPlaying)}
     {preview && <Text style={{color:muted,fontSize:baseSize,lineHeight:22}}>如果当前设备无法显示此格式，可使用其他应用打开。</Text>}
     {nativeShare && <>
       <Text style={{color:muted,fontSize:baseSize,lineHeight:22}}>使用 iOS 系统菜单选择兼容应用，或选择“存储到文件”。</Text>

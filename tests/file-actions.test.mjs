@@ -182,8 +182,79 @@ test('every handled audio or preview format is registered with the file panel', 
 
 test('previewLocalFile accepts only on-device URLs', async () => {
   assert.equal(await previewLocalFile({ url: async () => 'file:///tmp/a.pdf' }), 'file:///tmp/a.pdf');
-  assert.equal(await previewLocalFile({ url: async () => 'blob:abc' }), 'blob:abc');
+  assert.equal(await previewLocalFile({ url: async () => 'blob:https://paseo.example/550e8400-e29b-41d4-a716-446655440000' }), 'blob:https://paseo.example/550e8400-e29b-41d4-a716-446655440000');
   await assert.rejects(previewLocalFile({ url: async () => 'https://example.com/a.pdf' }), /没有取得此设备上的预览文件/);
+  await assert.rejects(previewLocalFile({ url: async () => 'blob:abc' }), /没有取得此设备上的预览文件/);
+});
+
+test('R135 MFO-4: file: URLs accept only an empty or localhost authority with an absolute path; remote authorities are rejected', async () => {
+  const accepted = [
+    'file:///tmp/a.pdf',
+    'file:///Users/Ana/My Docs/report.pdf',
+    'file://localhost/etc/ok.pdf',
+    'file:///C:/Users/Ana/report.pdf',
+  ];
+  const rejected = [
+    'file://evil.example/share/a.pdf',
+    'file://server.lan/share/a.pdf',
+    'file://127.0.0.1/share/a.pdf',
+    'file://[::1]/share/a.pdf',
+    'file://user:pass@localhost/share/a.pdf',
+    'file://evil.example/C:/report.pdf',
+    'https://evil.example/share/a.pdf',
+    'not a url at all',
+  ];
+  for (const url of accepted) {
+    assert.equal(await previewLocalFile({ url: async () => url }), url, `preview accepts on-device ${url}`);
+    const calls = [];
+    const share = async (content, options) => { calls.push([content, options]); return { action: 'sharedAction' }; };
+    await shareOnIOS({ name: 'a.pdf', url: async () => url }, share);
+    assert.deepEqual(calls, [[{ url, title: 'a.pdf' }, { subject: 'a.pdf' }]], `share receives local ${url} unchanged`);
+  }
+  for (const url of rejected) {
+    await assert.rejects(previewLocalFile({ url: async () => url }), /没有取得此设备上的预览文件/, `preview rejects ${url}`);
+    const calls = [];
+    const share = async (content, options) => { calls.push([content, options]); return { action: 'sharedAction' }; };
+    await assert.rejects(shareOnIOS({ name: 'a.pdf', url: async () => url }, share), /没有取得此设备上的文件/, `shareOnIOS rejects ${url}`);
+    assert.equal(calls.length, 0, `share sheet is never called for rejected ${url}`);
+  }
+});
+
+test('R135 MFO-4: blob: URLs require a well-formed trusted http(s) origin and id; opaque or malformed strings are rejected', async () => {
+  const accepted = [
+    'blob:https://paseo.example/550e8400-e29b-41d4-a716-446655440000',
+    'blob:http://127.0.0.1:3000/2b7c9a1e-3c4d-4e5f-8a6b-7c8d9e0f1a2b',
+    'blob:https://paseo.example:8443/blob-id-123',
+  ];
+  const rejected = [
+    'blob:abc',
+    'blob:remote',
+    'blob:',
+    'blob:null/550e8400-e29b-41d4-a716-446655440000',
+    'blob:javascript:alert(1)',
+    'blob:data:text/html,<script>alert(1)</script>',
+    'blob:file:///tmp/id',
+    'blob:https:///malformed',
+    'blob:https://paseo.example/',
+    'blob:https://paseo.example',
+    'blob:https://user:pass@paseo.example/id',
+    'blob:https://paseo.example/id?token=1',
+    'blob:https://paseo.example/id#frag',
+    'blob:ftp://paseo.example/id',
+    'https://paseo.example/id',
+    'data:application/pdf;base64,AAAA',
+    '',
+  ];
+  for (const url of accepted) {
+    assert.equal(await previewLocalFile({ url: async () => url }), url, `trusted blob preview is accepted: ${url}`);
+  }
+  for (const url of rejected) {
+    await assert.rejects(previewLocalFile({ url: async () => url }), /没有取得此设备上的预览文件/, `preview rejects malformed/untrusted blob ${url}`);
+    const calls = [];
+    const share = async (content, options) => { calls.push([content, options]); return { action: 'sharedAction' }; };
+    await assert.rejects(shareOnIOS({ name: 'a.pdf', url: async () => url }, share), /没有取得此设备上的文件/, `shareOnIOS rejects non-local ${url}`);
+    assert.equal(calls.length, 0);
+  }
 });
 
 test('shareOnIOS shares local files with their name and refuses remote URLs', async () => {

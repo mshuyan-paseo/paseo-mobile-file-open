@@ -332,9 +332,57 @@ export function canPreview(kind:PreviewKind|null,platform:ClientPlatform):boolea
   return platform==='web'?kind==='pdf':true;
 }
 
+/**
+ * R135 MFO-4: strict URL grammar instead of string prefixes.
+ *
+ * `file:` is accepted only for an empty or `localhost` authority carrying an absolute
+ * path (WHATWG `new URL` normalizes `file://localhost/...` to an empty hostname). Remote
+ * authorities such as `file://evil.example/share/a.pdf` or UNC-style `file://server/...`
+ * are remote URIs, not this device's files, and are rejected.
+ */
+function isOnDeviceFileUrl(raw: string): boolean {
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  if (url.protocol !== 'file:') return false;
+  if (url.hostname !== '' && url.hostname !== 'localhost') return false;
+  if (url.username !== '' || url.password !== '') return false;
+  return url.pathname.startsWith('/');
+}
+
+/**
+ * R135 MFO-4: a `blob:` URL is trusted only when it is a well-formed serialization
+ * `blob:<http(s) origin>/<non-empty id>`: no opaque `blob:abc`/`blob:null/...`, no
+ * javascript/data/file inner schemes, no credentials/query/hash and no malformed triple
+ * slash. When the running page has a real http(s) origin, the blob must be same-origin.
+ */
+function isTrustedBlobUrl(raw: string): boolean {
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  if (url.protocol !== 'blob:') return false;
+  if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') return false;
+  if (url.origin === 'null' || url.origin === '') return false;
+  // The embedded serialized origin + id. Reject malformed "https:///id", missing ids,
+  // userinfo, extra path segments, whitespace or backslashes before asking the parser.
+  const inner = url.pathname;
+  const match = /^(https?):\/\/([^/?#@\\\s]+)\/([^/?#\\\s]+)$/i.exec(inner);
+  if (!match) return false;
+  let innerUrl: URL;
+  try { innerUrl = new URL(inner); } catch { return false; }
+  if (innerUrl.protocol !== 'http:' && innerUrl.protocol !== 'https:') return false;
+  if (innerUrl.username !== '' || innerUrl.password !== '' || innerUrl.search !== '' || innerUrl.hash !== '') return false;
+  if (!innerUrl.hostname || innerUrl.origin === 'null') return false;
+  if (innerUrl.origin !== url.origin) return false;
+  const location = (globalThis as { location?: { origin?: unknown; protocol?: unknown } }).location;
+  if (location && typeof location.origin === 'string' && typeof location.protocol === 'string'
+    && (location.protocol === 'http:' || location.protocol === 'https:') && location.origin !== 'null') {
+    if (innerUrl.origin !== location.origin) return false;
+  }
+  return true;
+}
+
 export async function previewLocalFile(file:{url():Promise<string>}):Promise<string>{
   const url=await file.url();
-  if(!url.startsWith('file://')&&!url.startsWith('blob:')){
+  if(typeof url!=='string'||!(isOnDeviceFileUrl(url)||isTrustedBlobUrl(url))){
     throw new Error('没有取得此设备上的预览文件，请重新打开后重试。');
   }
   return url;
@@ -393,7 +441,7 @@ type Share = (content:{url:string;title:string},options:{subject:string})=>Promi
 
 export async function shareOnIOS(file:LocalFile,share:Share):Promise<unknown>{
   const url=await file.url();
-  if(!url.startsWith('file://')){
+  if(typeof url!=='string'||!isOnDeviceFileUrl(url)){
     throw new Error('没有取得此设备上的文件，请重新打开后重试。');
   }
   return share({url,title:file.name},{subject:file.name});

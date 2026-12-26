@@ -1,14 +1,21 @@
 /**
  * R108 / M1 + R2 (240-P-r2): determinism tests for the plugin-owned web PDF controller.
  *
- * The fake host below mirrors the installed Paseo 0.22.4 renderer FileHandle:
- *  - `file.size` is a getter over the latest stat; an external write replaces that stat
- *    BEFORE watchers are notified;
- *  - `file.url()` is asynchronous and reads/mints one snapshot;
- *  - one `currentUrl` slot is shared per handle, and `createUrl()` UNCONDITIONALLY releases
- *    whichever URL is current when a call finishes (no revision ownership check). Two
- *    overlapping plugin calls can therefore let an older slow call revoke the newer live
- *    Blob URL. `maxInFlight` and `isLive(url)` expose that host race to the assertions.
+ * The fake host below mirrors the installed Paseo 0.22.4 renderer FileHandle (pane bundle
+ * module 6176), including the parts the earlier unfaithful double omitted:
+ *  - `file.size` is a getter over the public `this.stat`; an external write replaces
+ *    `latest`/`stat` BEFORE watchers are notified;
+ *  - `file.url()` is asynchronous and reads/mints one snapshot captured when the read starts;
+ *    when it settles, `readContents()` UNCONDITIONALLY `adopt(B)`s that snapshot, rolling the
+ *    public `stat` back to the older revision even if newer C already arrived;
+ *  - `url()` returns the cached `currentUrl` URL without reading whenever the slot key equals
+ *    the current public stat key (the rolled-back B), and `createUrl()` unconditionally
+ *    releases whichever URL is current when its own read finishes;
+ *  - the public `readBytes()` re-reads the LATEST disk snapshot and `adopt()`s it, which is the
+ *    only public way a panel can make the real host refresh its rolled-back stat;
+ *  - `readText/readBytes/write*` are the only other public members. The internal class's
+ *    `retry()` is NOT exposed on `file`; the plugin must never reach into private fields.
+ * `maxInFlight`, `isLive(url)` and the per-call log expose the host contract to assertions.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -30,6 +37,10 @@ function deletedError() {
 
 function createHostFile(initialSize) {
   let stat = { size: initialSize, revision: 0 };
+  /** The latest disk snapshot the host has received (real FileHandle.latest). */
+  let latest = { size: initialSize, revision: 0 };
+  /** Real FileHandle.base, updated by adopt(); writes use it, tests only need it adopted. */
+  let base = { size: initialSize, revision: 0 };
   let deleted = false;
   let hold = false;
   let nextCallId = 0;
@@ -41,12 +52,22 @@ function createHostFile(initialSize) {
   const watchers = new Set();
   const calls = [];
   const pending = [];
+  let nextUrlError = null;
+  let readBytesCalls = 0;
+  const modifiedAtOf = (revision) => `2026-12-25T00:00:0${revision}Z`;
+  const snapshotOfLatest = () => ({ size: latest.size, modifiedAt: modifiedAtOf(latest.revision), revision: latest.revision });
+  const keyOf = (snapshot) => snapshot.revision ?? `${snapshot.size}:${snapshot.modifiedAt}`;
+  /** Real FileHandle.adopt(t): always replaces base, and rolls the public stat back/forward when keys differ. */
+  const adopt = (snapshot) => {
+    base = { size: snapshot.size, modifiedAt: snapshot.modifiedAt, revision: snapshot.revision };
+    if (keyOf(stat) !== keyOf(snapshot)) stat = { ...stat, ...base };
+  };
   const file = {
     path: '/w/doc.pdf',
     name: 'doc.pdf',
     extension: 'pdf',
     get size() { return stat.size; },
-    get modifiedAt() { return `2026-12-25T00:00:0${stat.revision}Z`; },
+    get modifiedAt() { return modifiedAtOf(stat.revision); },
     get mimeType() { return 'application/pdf'; },
     url() {
       const id = ++nextCallId;
@@ -60,24 +81,43 @@ function createHostFile(initialSize) {
       };
       calls.push(invocation);
       if (deleted) return Promise.reject(deletedError());
-      // FileHandle.url(): reuse only when the slot is already for this exact revision.
-      if (currentUrl && currentUrl.key === stat.revision) {
+      if (nextUrlError) {
+        const error = nextUrlError;
+        nextUrlError = null;
+        invocation.settled = true;
+        invocation.rejected = error;
+        return Promise.reject(error);
+      }
+      // FileHandle.url(): reuse the single slot when it is for the current public stat key.
+      if (currentUrl && currentUrl.key === keyOf(stat)) {
         invocation.cached = true;
         invocation.url = currentUrl.url;
         invocation.settled = true;
         return Promise.resolve(currentUrl.url);
       }
+      // readContents(): session.read returns the disk snapshot this read was started against.
+      const snapshot = snapshotOfLatest();
       activeInFlight += 1;
       maxInFlight = Math.max(maxInFlight, activeInFlight);
-      // Modelled FileHandle.createUrl(): after awaiting the transfer/cache mint it commits
-      // its own URL slot and unconditionally releases whatever is current (no ownership check).
+      // Modelled FileHandle.createUrl(): after awaiting the transfer/cache mint it adopts its
+      // own (possibly older) snapshot, installs its URL slot and unconditionally releases
+      // whatever is current (no ownership check).
       const commit = () => {
+        adopt(snapshot);
+        const n = keyOf(snapshot);
+        // createUrl() reuses a slot whose key already equals the snapshot it just read.
+        if (currentUrl && currentUrl.key === n) {
+          invocation.cached = true;
+          invocation.url = currentUrl.url;
+          invocation.settled = true;
+          return currentUrl.url;
+        }
         const previous = currentUrl;
         if (previous) {
           previous.live = false;
           revokedUrls.push(previous.url);
         }
-        currentUrl = { key: invocation.revision, url: invocation.url, callId: id, live: true };
+        currentUrl = { key: n, url: invocation.url, callId: id, live: true };
         return invocation.url;
       };
       if (!hold) {
@@ -90,6 +130,7 @@ function createHostFile(initialSize) {
         const waiter = {
           id,
           revision: invocation.revision,
+          snapshot,
           resolve: () => {
             if (invocation.settled) return;
             invocation.settled = true;
@@ -111,7 +152,14 @@ function createHostFile(initialSize) {
       });
     },
     async readText() { return ''; },
-    async readBytes() { return new Uint8Array(); },
+    async readBytes() {
+      if (deleted) throw deletedError();
+      readBytesCalls += 1;
+      // readContents() -> await session.read(target) -> adopt(t) -> t.bytes. A public re-read
+      // always observes the LATEST disk snapshot, and adopt() advances the public stat to it.
+      adopt(snapshotOfLatest());
+      return new Uint8Array();
+    },
     async writeText() {},
     async writeBytes() {},
     watch(listener) {
@@ -130,20 +178,34 @@ function createHostFile(initialSize) {
     isLive(url) { return !!url && currentUrl?.url === url && currentUrl.live === true && !revokedUrls.includes(url); },
     watcherCount: () => watchers.size,
     setHold(value) { hold = value; },
+    failNextUrl(error = new Error('Transport not connected')) { nextUrlError = error; },
+    get readBytesCalls() { return readBytesCalls; },
     /** External write: FileHandle.receive updates this.stat before emit({type:"changed"}). */
     externalWrite(nextSize) {
-      stat = { size: nextSize, revision: stat.revision + 1 };
+      latest = { size: nextSize, revision: latest.revision + 1 };
+      stat = { size: latest.size, revision: latest.revision };
       for (const watcher of [...watchers]) watcher({ type: 'changed' });
     },
-    /** A stat replacement observed by a later size getter without delivering a watch event. */
+    /**
+     * A silent newer disk snapshot: no watch event is delivered, but the pending host read
+     * returns this newer snapshot when it settles (adopt advances the public stat).
+     */
     setStatSilently(nextSize) {
-      stat = { size: nextSize, revision: stat.revision + 1 };
+      latest = { size: nextSize, revision: latest.revision + 1 };
+      stat = { size: latest.size, revision: latest.revision };
+      for (const waiter of pending) {
+        waiter.snapshot.size = latest.size;
+        waiter.snapshot.revision = latest.revision;
+        waiter.snapshot.modifiedAt = modifiedAtOf(latest.revision);
+      }
     },
     /** Host confirms deletion, then emits the deleted event. */
     externalDelete() {
       deleted = true;
       for (const watcher of [...watchers]) watcher({ type: 'deleted' });
     },
+    get stat() { return { ...stat }; },
+    get latest() { return { ...latest }; },
   };
 }
 
@@ -236,7 +298,7 @@ test('R108 M1: only explicit approval reads an over-limit PDF; close and any lat
   controller.stop();
 });
 
-test('R108 R2 T1: rapid small PDF saves B→C (B slower than C) stay strictly single-flight and keep the displayed URL live', async () => {
+test('R135 MFO-1 T1: faithful adopt rollback B→C stays single-flight, never publishes the discarded B URL, and explicit retry shows C', async () => {
   const host = createHostFile(1024);
   const controller = new WebPdfController(host.file);
   controller.start();
@@ -252,29 +314,74 @@ test('R108 R2 T1: rapid small PDF saves B→C (B slower than C) stay strictly si
   // C: a newer save arrives while B is still pending, and C could finish immediately.
   host.setHold(false);
   host.externalWrite(3072);
-  // Let the slow B call finish; the controller must discard it and then read C once, sequentially.
+  // Let the slow B call finish. The real host adopts B and rolls its public stat back to B.
   host.pending[0].resolve();
+  await flush();
+  const stale = controller.getSnapshot();
+  const staleResult = {
+    maxInFlight: host.maxInFlight,
+    calls: host.calls.map((call) => call.revision),
+    cached: host.calls.map((call) => call.cached),
+    stat: host.stat,
+    final: stale,
+    currentUrl: host.currentUrl,
+    revokedUrls: host.revokedUrls,
+    knownSize: knownSizeOf(controller, host),
+  };
+  // RED on 85a72f2b: the old controller publishes {status:'ready', url:'blob:call-2'} — the rolled-back B.
+  assert.ok(
+    host.maxInFlight === 1
+    && stale.status === 'error'
+    && stale.manual === false
+    && stale.url === undefined
+    && host.calls.length === 3
+    && JSON.stringify(host.calls.map((call) => call.revision)) === JSON.stringify([0, 1, 1])
+    && host.calls[2].cached === true
+    && host.stat.size === 2048 && host.stat.revision === 1
+    && knownSizeOf(controller, host) === 3072
+    && host.revokedUrls.includes('blob:call-1')
+    && host.currentUrl === 'blob:call-2',
+    `T1 requires maxInFlight=1, one cached trailing read that is refused, a fail-closed error and the observed latest size 3072: ${JSON.stringify(staleResult)}`,
+  );
+  assert.match(String(stale.error?.message), /文件已更新/, 'the stale-cache error explains that the file changed');
+  assert.match(String(stale.error?.message), /重试/, 'the stale-cache error is recoverable via retry');
+  // The discarded slow B URL was never published as ready.
+  assert.equal(stale.url, undefined);
+  // Explicit user retry: only public readBytes() forces the real host to adopt the newest disk
+  // snapshot; url() must then mint a fresh C URL instead of the cached B one.
+  controller.retry();
+  assert.deepEqual(controller.getSnapshot(), { file: host.file, status: 'loading', manual: false });
   await flush();
   const final = controller.getSnapshot();
   const result = {
     maxInFlight: host.maxInFlight,
     calls: host.calls.map((call) => call.revision),
+    cached: host.calls.map((call) => call.cached),
+    stat: host.stat,
     final,
     currentUrl: host.currentUrl,
     finalLive: host.isLive(final.status === 'ready' ? final.url : null),
     revokedUrls: host.revokedUrls,
   };
-  assert.ok(host.maxInFlight === 1 && host.calls.length === 3 && final.status === 'ready' && host.isLive(final.url),
-    `T1 requires maxInFlight=1, sequential [0,1,2] reads and a live displayed URL: ${JSON.stringify(result)}`);
-  assert.deepEqual(host.calls.map((call) => call.revision), [0, 1, 2], 'initial read, slow B, then exactly one trailing read of C');
-  assert.equal(final.url, 'blob:call-3');
-  assert.equal(final.manual, false);
-  assert.equal(host.currentUrl, final.url);
-  assert.ok(!host.revokedUrls.includes(final.url), 'the displayed final URL was never released by an older late call');
+  assert.ok(
+    host.maxInFlight === 1
+    && final.status === 'ready'
+    && final.manual === false
+    && final.url === 'blob:call-4'
+    && host.stat.size === 3072 && host.stat.revision === 2
+    && host.isLive(final.url)
+    && host.currentUrl === final.url
+    && JSON.stringify(host.revokedUrls) === JSON.stringify(['blob:call-1', 'blob:call-2']),
+    `retry must force a public re-read and publish the live latest C URL: ${JSON.stringify(result)}`,
+  );
+  assert.equal(host.calls.length, 4);
+  assert.deepEqual(host.calls.map((call) => call.revision), [0, 1, 1, 2], 'initial A, slow B, cached old B refused, fresh C after retry');
+  assert.deepEqual(host.calls.map((call) => call.cached), [false, false, true, false]);
+  assert.equal(knownSizeOf(controller, host), 3072);
   controller.stop();
 });
 
-test('R108 R2: multiple under-limit saves during one in-flight read coalesce into at most one trailing read of the latest revision', async () => {
+test('R135 MFO-1: coalesced saves during one in-flight read fail closed on the cached old URL and recover the latest revision on retry', async () => {
   const host = createHostFile(1024);
   const controller = new WebPdfController(host.file);
   controller.start();
@@ -284,18 +391,29 @@ test('R108 R2: multiple under-limit saves during one in-flight read coalesce int
   assert.equal(host.calls.length, 2);
   host.externalWrite(3072); // revision 2 while in flight: pending only
   host.externalWrite(4096); // revision 3 while in flight: still pending only, no concurrent calls
-  host.setHold(false); // the coalesced trailing read will settle immediately once started
+  host.setHold(false); // the coalesced trailing read settles immediately once started
   host.pending[0].resolve();
   await flush();
-  const final = controller.getSnapshot();
-  const result = { maxInFlight: host.maxInFlight, callRevisions: host.calls.map((call) => call.revision), final, currentUrl: host.currentUrl, finalLive: host.isLive(final.status === 'ready' ? final.url : null), revokedUrls: host.revokedUrls };
+  const stale = controller.getSnapshot();
+  const staleResult = { maxInFlight: host.maxInFlight, callRevisions: host.calls.map((call) => call.revision), cached: host.calls.map((call) => call.cached), final: stale, currentUrl: host.currentUrl, knownSize: knownSizeOf(controller, host), revokedUrls: host.revokedUrls };
   for (const waiter of [...host.pending]) waiter.resolve();
   await flush();
-  assert.ok(host.maxInFlight === 1 && final.status === 'ready' && host.isLive(final.url) && JSON.stringify(host.calls.map((call) => call.revision)) === JSON.stringify([0, 1, 3]),
-    `coalescing requires maxInFlight=1, reads [0,1,3] (B in flight, C superseded, one trailing D) and a live final URL: ${JSON.stringify(result)}`);
-  assert.equal(host.calls.length, 3);
-  assert.deepEqual(final, { file: host.file, status: 'ready', manual: false, url: 'blob:call-3' });
+  // RED on 85a72f2b: old controller publishes blob:call-2 (the rolled-back B) as ready.
+  assert.ok(host.maxInFlight === 1 && stale.status === 'error' && stale.manual === false && stale.url === undefined,
+    `coalescing must fail closed instead of publishing the cached B URL: ${JSON.stringify(staleResult)}`);
+  assert.deepEqual(host.calls.map((call) => call.revision), [0, 1, 1], 'only one trailing call is allowed and the real host answers it from its rolled-back cache');
+  assert.deepEqual(host.calls.map((call) => call.cached), [false, false, true]);
+  assert.equal(knownSizeOf(controller, host), 4096, 'the newest observed revision D is 4096 bytes even though the host stat rolled back to B');
+  controller.retry();
+  await flush();
+  const final = controller.getSnapshot();
+  const result = { maxInFlight: host.maxInFlight, callRevisions: host.calls.map((call) => call.revision), cached: host.calls.map((call) => call.cached), final, currentUrl: host.currentUrl, finalLive: host.isLive(final.status === 'ready' ? final.url : null), revokedUrls: host.revokedUrls };
+  assert.ok(host.maxInFlight === 1 && final.status === 'ready' && host.isLive(final.url) && JSON.stringify(host.calls.map((call) => call.revision)) === JSON.stringify([0, 1, 1, 3]),
+    `retry after coalescing requires maxInFlight=1, reads [0,1,1,3] and a live latest D URL: ${JSON.stringify(result)}`);
+  assert.equal(host.calls.length, 4);
+  assert.deepEqual(final, { file: host.file, status: 'ready', manual: false, url: 'blob:call-4' });
   assert.equal(host.isLive(final.url), true);
+  assert.equal(host.stat.size, 4096);
   controller.stop();
 });
 
@@ -382,7 +500,7 @@ test('R108 M1: rapid over-limit transitions never read for over-limit revisions 
   controller.stop();
 });
 
-test('R108 R2 T3: growing past the limit while a read is in flight, then shrinking back, never reads the over-limit revision and the final trailing URL stays live', async () => {
+test('R135 MFO-1 T3: in-flight read that grew past the limit then shrank fails closed on the rolled-back cached URL; retry shows the latest small revision', async () => {
   const host = createHostFile(1024);
   const controller = new WebPdfController(host.file);
   host.setHold(true);
@@ -395,29 +513,51 @@ test('R108 R2 T3: growing past the limit while a read is in flight, then shrinki
   assert.equal(host.calls.length, 1, 'the over-limit notification starts ZERO reads');
   host.externalWrite(2048); // revision 2: shrinks back under the limit while the old call is STILL pending
   host.setHold(false);
-  // Release newest-first: with overlapping calls the newer small read would install its URL
-  // first and the older stale call would then release the displayed URL out from under it.
   host.pending[host.pending.length - 1].resolve();
   await flush();
   for (const waiter of [...host.pending]) waiter.resolve();
+  await flush();
+  const stale = controller.getSnapshot();
+  const staleResult = {
+    maxInFlight: host.maxInFlight,
+    callRevisions: host.calls.map((call) => call.revision),
+    cached: host.calls.map((call) => call.cached),
+    stat: host.stat,
+    final: stale,
+    currentUrl: host.currentUrl,
+    revokedUrls: host.revokedUrls,
+  };
+  // RED on 85a72f2b: old controller publishes blob:call-1 (rolled-back revision 0) as ready.
+  assert.ok(host.maxInFlight === 1 && stale.status === 'error' && stale.manual === false && stale.url === undefined,
+    `T3 must fail closed instead of publishing the rolled-back revision-0 URL: ${JSON.stringify(staleResult)}`);
+  assert.deepEqual(host.calls.map((call) => call.revision), [0, 0], 'the initial small read and one cached trailing call returned the rolled-back old URL; over-limit revision 1 is NEVER read');
+  assert.deepEqual(host.calls.map((call) => call.cached), [false, true]);
+  assert.equal(host.stat.revision, 0, 'real adopt(B) rolled the host stat back to the first read');
+  assert.equal(knownSizeOf(controller, host), 2048, 'the panel still knows the newest observed small size');
+  controller.retry();
   await flush();
   const final = controller.getSnapshot();
   const result = {
     maxInFlight: host.maxInFlight,
     callRevisions: host.calls.map((call) => call.revision),
+    cached: host.calls.map((call) => call.cached),
+    stat: host.stat,
     final,
     currentUrl: host.currentUrl,
     finalLive: host.isLive(final.status === 'ready' ? final.url : null),
     revokedUrls: host.revokedUrls,
   };
   assert.ok(host.maxInFlight === 1 && final.status === 'ready' && host.isLive(final.url),
-    `T3 requires maxInFlight=1 and a live final URL: ${JSON.stringify(result)}`);
-  assert.deepEqual(host.calls.map((call) => call.revision), [0, 2], 'reads only the initial small revision and the trailing latest small revision; NEVER revision 1 (over-limit)');
-  assert.equal(host.calls.length, 2);
-  assert.equal(final.url, 'blob:call-2');
+    `T3 retry requires maxInFlight=1 and a live final URL: ${JSON.stringify(result)}`);
+  assert.deepEqual(host.calls.map((call) => call.revision), [0, 0, 2], 'after the cached old URL is refused, retry reads only the latest small revision; NEVER revision 1 (over-limit)');
+  assert.deepEqual(host.calls.map((call) => call.cached), [false, true, false]);
+  assert.equal(host.calls.length, 3);
+  assert.equal(final.url, 'blob:call-3');
   assert.equal(final.manual, false);
   assert.equal(host.currentUrl, final.url);
-  assert.deepEqual(host.revokedUrls, ['blob:call-1'], 'only the old never-displayed initial URL was released; the displayed final URL is live');
+  assert.equal(host.stat.revision, 2);
+  assert.equal(host.stat.size, 2048);
+  assert.deepEqual(host.revokedUrls, ['blob:call-1'], 'the old never-displayed initial URL was released by the fresh retry URL; the final URL is live');
   controller.stop();
 });
 
@@ -538,4 +678,175 @@ test('R108 M1: deleted watch or PluginFileDeletedError reports deletion once and
   assert.deepEqual(reader.getSnapshot(), { file: errored.file, status: 'deleted', manual: false });
   assert.equal(erroredDeletes, 1);
   reader.stop();
+});
+
+const knownSizeOf = (controller, host) =>
+  typeof controller.getKnownSize === 'function' ? controller.getKnownSize() : host.file.size;
+
+test('R135 MFO-1: a rolled-back host stat never regresses the gate/confirmation size and explicit approval refreshes via public readBytes()', async () => {
+  const host = createHostFile(1024);
+  const controller = new WebPdfController(host.file);
+  controller.start();
+  await flush();
+  assert.equal(controller.getSnapshot().status, 'ready');
+  // Slow under-limit read B is in flight when the saved file jumps over the auto-preview limit.
+  host.setHold(true);
+  host.externalWrite(2048);
+  assert.equal(host.calls.length, 2, 'B starts the single in-flight read');
+  host.setHold(false);
+  host.externalWrite(OVER);
+  assert.deepEqual(controller.getSnapshot(), { file: host.file, status: 'gate', manual: false }, 'over-limit C closes the gate synchronously with zero new reads');
+  assert.equal(host.calls.length, 2);
+  // Slow B settles: the real host adopts B and rolls its public stat back from C (OVER) to B (2048).
+  host.pending[0].resolve();
+  await flush();
+  assert.deepEqual(host.stat, { size: 2048, revision: 1, modifiedAt: '2026-12-25T00:00:01Z' }, 'the faithful host rolled public stat back to B');
+  assert.deepEqual(controller.getSnapshot(), { file: host.file, status: 'gate', manual: false }, 'the gate survives the rollback and never shows B');
+  assert.equal(host.calls.length, 2, 'no automatic trailing read is made for the gated over-limit file');
+  // RED on 85a72f2b: no getKnownSize() and the host getter/file label show the rolled-back B size.
+  assert.equal(knownSizeOf(controller, host), OVER, 'the gate size uses the newest observed over-limit size, not the rolled-back 2048');
+  assert.match(String(controller.getSnapshot().error ?? ''), /^$/, 'the gate is not an error state');
+  // Explicit approval is the only path allowed to read a large PDF. Because the host cache is
+  // known to be rolled back, the controller first calls public readBytes() (which re-adopts C)
+  // and then url() mints a fresh C URL instead of returning cached blob:B.
+  controller.approve();
+  assert.deepEqual(controller.getSnapshot(), { file: host.file, status: 'loading', manual: true });
+  await flush();
+  const final = controller.getSnapshot();
+  assert.deepEqual(final, { file: host.file, status: 'ready', manual: true, url: 'blob:call-3' });
+  assert.deepEqual(host.stat, { size: OVER, revision: 2, modifiedAt: '2026-12-25T00:00:02Z' }, 'public readBytes() let the host adopt the newest C snapshot');
+  assert.equal(host.readBytesCalls, 1);
+  assert.equal(host.maxInFlight, 1);
+  assert.deepEqual(host.calls.map((call) => call.revision), [0, 1, 2]);
+  assert.deepEqual(host.calls.map((call) => call.cached), [false, false, false]);
+  assert.equal(host.isLive(final.url), true);
+  assert.ok(!host.revokedUrls.includes(final.url));
+  assert.equal(knownSizeOf(controller, host), OVER);
+  controller.stop();
+});
+
+test('R135 MFO-1: a host that keeps returning the discarded old URL stays fail-closed on retry until its public re-read returns newer content', async () => {
+  const host = createHostFile(1024);
+  const controller = new WebPdfController(host.file);
+  controller.start();
+  await flush();
+  host.setHold(true);
+  host.externalWrite(2048);
+  assert.equal(host.calls.length, 2);
+  host.setHold(false);
+  host.externalWrite(3072);
+  host.pending[0].resolve();
+  await flush();
+  const stale = controller.getSnapshot();
+  assert.equal(stale.status, 'error');
+  assert.equal(stale.url, undefined);
+  assert.equal(host.currentUrl, 'blob:call-2');
+  // Simulate a host whose explicit public read still cannot advance past the rolled-back cache:
+  // readBytes() is a no-op returning bytes, and url() therefore keeps returning blob:call-2.
+  const realReadBytes = host.file.readBytes;
+  host.file.readBytes = async () => new Uint8Array();
+  // First explicit retry still receives the same discarded URL: it must stay fail-closed.
+  controller.retry();
+  assert.equal(controller.getSnapshot().status, 'loading');
+  await flush();
+  const stillStale = controller.getSnapshot();
+  assert.equal(stillStale.status, 'error', 'the same discarded URL must never be published as ready');
+  assert.equal(stillStale.url, undefined);
+  assert.match(String(stillStale.error?.message), /文件已更新/);
+  assert.match(String(stillStale.error?.message), /重试/);
+  assert.equal(host.currentUrl, 'blob:call-2', 'the host never produced a newer URL, so none can be shown');
+  assert.ok(host.calls.slice(2).every((call) => call.cached === true), 'every retry call was answered from the stale host cache');
+  // Once the public re-read really advances the host (as the real 0.22.4 readBytes does),
+  // a further retry publishes the fresh live URL.
+  host.file.readBytes = realReadBytes;
+  controller.retry();
+  await flush();
+  const recovered = controller.getSnapshot();
+  assert.equal(recovered.status, 'ready');
+  assert.equal(recovered.manual, false);
+  assert.equal(recovered.url, 'blob:call-5');
+  assert.equal(host.isLive(recovered.url), true);
+  assert.equal(host.stat.size, 3072);
+  controller.stop();
+});
+
+test('R135 MFO-2: automatic web PDF error retries with one fresh read and no extra readBytes', async () => {
+  const host = createHostFile(1024);
+  host.failNextUrl(new Error('Transport not connected'));
+  const controller = new WebPdfController(host.file);
+  controller.start();
+  await flush();
+  const failed = controller.getSnapshot();
+  assert.equal(failed.status, 'error');
+  assert.equal(failed.manual, false);
+  assert.equal(String(failed.error?.message), 'Transport not connected');
+  assert.equal(host.calls.length, 1);
+  assert.equal(host.readBytesCalls, 0);
+  controller.retry();
+  assert.deepEqual(controller.getSnapshot(), { file: host.file, status: 'loading', manual: false });
+  await flush();
+  const ready = controller.getSnapshot();
+  assert.deepEqual(ready, { file: host.file, status: 'ready', manual: false, url: 'blob:call-2' });
+  assert.equal(host.calls.length, 2);
+  assert.equal(host.calls[1].cached, false);
+  assert.equal(host.maxInFlight, 1);
+  assert.equal(host.readBytesCalls, 0, 'an ordinary retry only calls url() again; the readBytes recovery path is reserved for a stale cache');
+  assert.equal(host.isLive(ready.url), true);
+  // retry() is inert outside the error state.
+  controller.retry();
+  await flush();
+  assert.deepEqual(controller.getSnapshot(), ready);
+  assert.equal(host.calls.length, 2);
+  controller.stop();
+  controller.retry();
+  assert.equal(controller.getSnapshot().status, 'ready', 'a stopped controller ignores retry');
+});
+
+test('R135 MFO-2: manually approved large PDF error retries directly to ready without closing first', async () => {
+  const host = createHostFile(OVER);
+  const controller = new WebPdfController(host.file);
+  controller.start();
+  await flush();
+  assert.deepEqual(controller.getSnapshot(), { file: host.file, status: 'gate', manual: false });
+  host.failNextUrl(new Error('Timeout waiting for message (60000ms)'));
+  controller.approve();
+  await flush();
+  const failed = controller.getSnapshot();
+  assert.equal(failed.status, 'error');
+  assert.equal(failed.manual, true, 'the manual approval is remembered by the error state');
+  assert.equal(String(failed.error?.message), 'Timeout waiting for message (60000ms)');
+  assert.equal(host.calls.length, 1);
+  assert.equal(host.readBytesCalls, 0);
+  // One retry click re-reads manually; no close() to gate, no approve() second click.
+  controller.retry();
+  assert.deepEqual(controller.getSnapshot(), { file: host.file, status: 'loading', manual: true });
+  await flush();
+  const ready = controller.getSnapshot();
+  assert.deepEqual(ready, { file: host.file, status: 'ready', manual: true, url: 'blob:call-2' });
+  assert.equal(host.calls.length, 2);
+  assert.equal(host.maxInFlight, 1);
+  assert.equal(host.readBytesCalls, 0);
+  assert.equal(host.isLive(ready.url), true);
+  // Existing close/approve semantics remain intact after a recovered manual preview.
+  controller.close();
+  assert.deepEqual(controller.getSnapshot(), { file: host.file, status: 'gate', manual: false });
+  assert.equal(host.calls.length, 2, 'closing never reads');
+  controller.stop();
+});
+
+test('R135 MFO-2: an automatic retry that observes a silently over-limit size returns to the gate with zero new reads', async () => {
+  const host = createHostFile(1024);
+  host.failNextUrl(new Error('File unavailable.'));
+  const controller = new WebPdfController(host.file);
+  controller.start();
+  await flush();
+  assert.equal(controller.getSnapshot().status, 'error');
+  assert.equal(host.calls.length, 1);
+  host.setStatSilently(OVER);
+  controller.retry();
+  await flush();
+  assert.deepEqual(controller.getSnapshot(), { file: host.file, status: 'gate', manual: false }, 'the fresh over-limit size gates without reading');
+  assert.equal(host.calls.length, 1);
+  assert.equal(host.readBytesCalls, 0);
+  controller.stop();
 });

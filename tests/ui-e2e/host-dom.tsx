@@ -59,6 +59,14 @@ export type FileRecord = {
   /** 224-B / MFO-04: on-disk revision bumped by changed/changeFile, mirroring FileHandle.notifyVersion. */
   revision: number;
   /**
+   * R135 MFO-1: the latest disk snapshot the host has received (real FileHandle.latest).
+   * `size/modifiedAt/revision` above model the PUBLIC `this.stat`, which the real
+   * `readContents() -> adopt(snapshot)` rolls back to a finishing older read even after a newer
+   * save arrived. `latest` stays at the newest disk snapshot; a public `readBytes()` re-read
+   * adopts it. Keeping both is what makes B→C reproduce the real host behaviour.
+   */
+  latest: { size: number; modifiedAt: string; revision: number };
+  /**
    * R108 R2: the real 0.22.4 FileHandle holds ONE currentUrl slot. Each completing
    * createUrl() unconditionally releases whichever URL is current (no ownership check).
    */

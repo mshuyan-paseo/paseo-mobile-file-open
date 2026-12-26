@@ -743,6 +743,7 @@ try {
       const record = window.fixture.files.get('/w/grow.pdf');
       record.deleted = false;
       record.size = 1024;
+      record.latest = { size: 1024, modifiedAt: record.modifiedAt, revision: record.revision };
       record.urlCalls = 0;
       window.fixture.resetUrlCalls();
       window.fixture.switchFile('/w/grow.pdf');
@@ -823,6 +824,7 @@ try {
       const record = window.fixture.files.get('/w/grow390.pdf');
       record.deleted = false;
       record.size = 2048;
+      record.latest = { size: 2048, modifiedAt: record.modifiedAt, revision: record.revision };
       record.urlCalls = 0;
       window.fixture.resetUrlCalls();
       window.fixture.switchFile('/w/grow390.pdf');
@@ -882,6 +884,7 @@ try {
       const record = window.fixture.files.get('/w/shrink.pdf');
       record.deleted = false;
       record.size = 1024;
+      record.latest = { size: 1024, modifiedAt: record.modifiedAt, revision: record.revision };
       record.urlCalls = 0;
       window.fixture.resetUrlCalls();
       window.fixture.switchFile('/w/shrink.pdf');
@@ -935,6 +938,7 @@ try {
       const record = window.fixture.files.get('/w/rapid.pdf');
       record.deleted = false;
       record.size = 1024;
+      record.latest = { size: 1024, modifiedAt: record.modifiedAt, revision: record.revision };
       record.urlCalls = 0;
       window.fixture.resetUrlCalls();
       window.fixture.switchFile('/w/rapid.pdf');
@@ -975,6 +979,7 @@ try {
       const record = window.fixture.files.get('/w/inflight.pdf');
       record.deleted = false;
       record.size = 1024;
+      record.latest = { size: 1024, modifiedAt: record.modifiedAt, revision: record.revision };
       record.urlCalls = 0;
       window.fixture.resetUrlCalls();
       window.fixture.holdNextUrl('/w/inflight.pdf');
@@ -1060,6 +1065,7 @@ try {
       const record = window.fixture.files.get('/w/sandbox-mismatch.pdf');
       record.deleted = false;
       record.size = 1024;
+      record.latest = { size: 1024, modifiedAt: record.modifiedAt, revision: record.revision };
       record.urlCalls = 0;
       window.fixture.resetUrlCalls();
       window.fixture.switchFile('/w/sandbox-mismatch.pdf');
@@ -1087,15 +1093,17 @@ try {
   // Overlapping plugin file.url() calls can therefore revoke the Blob URL currently shown.
   // The plugin controller must keep at most one outstanding file.url() and only read the
   // latest revision serially, so every final displayed Blob URL stays live.
-  await test('R108 R2 T1 真实浏览器：小 PDF 连续保存 B→C 严格单飞，旧慢请求不撤销最终显示的 Blob URL', async () => {
+  await test('R135 MFO-1 T1 真实浏览器：保真 adopt 回滚下 B→C 严格单飞，绝不显示旧 B，一键重试显示最新 C', async () => {
     const path = '/w/t1-race.pdf';
+    const B_MARKER = 'R135 MFO-1 T1 slow B revision';
+    const C_MARKER = 'R135 MFO-1 T1 fast C revision';
     await page.evaluate((path) => {
       window.fixture.setPlatform('web');
       window.fixture.setCompact(false);
       window.fixture.setPaneWidth(null);
       const record = window.fixture.files.get(path);
+      window.fixture.resetFile(path, 1024);
       record.deleted = false;
-      record.size = 1024;
       record.urlCalls = 0;
       record.urlInFlight = 0;
       record.maxUrlInFlight = 0;
@@ -1109,34 +1117,86 @@ try {
     await page.waitForSelector('iframe[data-testid="file-open-preview"]');
     const initialSrc = await page.getAttribute('iframe[data-testid="file-open-preview"]', 'src');
     assert.ok(initialSrc && initialSrc.startsWith('blob:'), 'the initial under-limit revision A renders its Blob URL');
-    // Revision B: hold this first refresh call in flight (slow).
-    await page.evaluate((path) => {
+    // Revision B: hold this refresh call in flight (slow).
+    await page.evaluate(({ path, marker }) => {
       window.fixture.holdNextUrl(path);
-      const bytesB = new TextEncoder().encode('%PDF-1.4\n% R108 R2 T1 slow B revision\n%%EOF');
+      const bytesB = new TextEncoder().encode(`%PDF-1.4\n% ${marker}\n%%EOF`);
       window.fixture.changeFile(path, bytesB, 2048);
-    }, path);
+    }, { path, marker: B_MARKER });
     await page.waitForFunction((path) => {
       const record = window.fixture.files.get(path);
       return record.urlCalls === 2 && record.urlInFlight === 1;
     }, path);
     // Revision C arrives while B is still pending. C would complete immediately if called.
-    await page.evaluate((path) => {
-      const bytesC = new TextEncoder().encode('%PDF-1.4\n% R108 R2 T1 fast C revision\n%%EOF');
+    await page.evaluate(({ path, marker }) => {
+      const bytesC = new TextEncoder().encode(`%PDF-1.4\n% ${marker}\n%%EOF`);
       window.fixture.changeFile(path, bytesC, 3072);
-    }, path);
+    }, { path, marker: C_MARKER });
     await page.waitForTimeout(220);
-    // Release the slow B call: it must be discarded, then C is read once as the sole trailing call.
+    // Release the slow B call. The faithful host adopts B and rolls its public stat back to B
+    // (2048, revision 1), installing cached blob:B. The trailing file.url() is answered from
+    // that cache; the controller must refuse to publish it and show the stale-cache error.
     await page.evaluate((path) => window.fixture.releaseHeldUrl(path), path);
-    await page.waitForFunction(({ path, previous }) => {
-      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
-      const src = iframe?.getAttribute('src') ?? null;
-      return !!src && src !== previous && window.fixture.files.get(path).urlInFlight === 0;
-    }, { path, previous: initialSrc });
+    await page.waitForFunction((path) => {
+      const record = window.fixture.files.get(path);
+      const text = document.getElementById('root').textContent ?? '';
+      return record.urlCalls === 3 && record.urlInFlight === 0 && text.includes('文件已更新') && text.includes('重试');
+    }, path);
     await page.waitForTimeout(250);
+    const stale = await page.evaluate((path) => {
+      const record = window.fixture.files.get(path);
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      const alertEl = [...document.querySelectorAll('[role="alert"]')].find((n) => n.textContent.includes('文件已更新'));
+      const retryEl = document.querySelector('[role="button"][aria-label="重试"]');
+      const alertRect = alertEl?.getBoundingClientRect();
+      const retryRect = retryEl?.getBoundingClientRect();
+      return {
+        src: iframe?.getAttribute('src') ?? null,
+        iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+        text: document.getElementById('root').textContent ?? '',
+        alertRect: alertRect ? { width: alertRect.width, height: alertRect.height } : null,
+        retryRect: retryRect ? { width: retryRect.width, height: retryRect.height } : null,
+        oldBUrl: record.currentUrl?.url ?? null,
+        currentUrlLive: record.currentUrl?.live ?? null,
+        released: [...record.releasedUrls],
+        stat: { size: record.size, revision: record.revision },
+        latest: { ...record.latest },
+        urlCalls: record.urlCalls,
+        maxInFlight: record.maxUrlInFlight,
+        inFlight: record.urlInFlight,
+        callRevisions: record.urlCallLog.map((call) => call.revision),
+        cached: record.urlCallLog.map((call) => call.cached),
+      };
+    }, path);
+    const staleSummary = { maxInFlight: stale.maxInFlight, urlCalls: stale.urlCalls, callRevisions: stale.callRevisions, cached: stale.cached, stat: stale.stat, iframes: stale.iframes };
+    // RED on 85a72f2b: the old controller published cached blob:B into the iframe (src old B, showsB), no error/retry.
+    assert.ok(
+      stale.maxInFlight === 1
+      && stale.inFlight === 0
+      && stale.urlCalls === 3
+      && JSON.stringify(stale.callRevisions) === JSON.stringify([0, 1, 1])
+      && JSON.stringify(stale.cached) === JSON.stringify([false, false, true])
+      && stale.stat.size === 2048 && stale.stat.revision === 1
+      && stale.latest.size === 3072 && stale.latest.revision === 2
+      && stale.iframes === 0 && stale.src === null
+      && stale.oldBUrl !== null && stale.oldBUrl !== initialSrc
+      && stale.text.includes('文件已更新') && stale.text.includes('重试')
+      && stale.text.includes('3.0 KB') && !stale.text.includes('2.0 KB')
+      && stale.alertRect && stale.alertRect.width > 0 && stale.alertRect.height > 0
+      && stale.retryRect && stale.retryRect.width > 0 && stale.retryRect.height >= 52,
+      `T1 must fail closed instead of showing rolled-back B, with the observed 3.0 KB gate/size text and a visible retry button: ${JSON.stringify(staleSummary)}`,
+    );
+    // One real trusted click on 「重试」: the controller asks the public host readBytes() to
+    // re-adopt the newest C snapshot, then url() mints a fresh C Blob URL.
+    await pressButton('重试');
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    await page.waitForFunction(() => !(document.getElementById('root').textContent ?? '').includes('文件已更新'));
+    await page.waitForTimeout(180);
     const final = await page.evaluate(async (path) => {
       const record = window.fixture.files.get(path);
       const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
       const src = iframe?.getAttribute('src') ?? null;
+      const rect = iframe?.getBoundingClientRect();
       let blobReadable = false;
       let text = '';
       try {
@@ -1148,29 +1208,42 @@ try {
       }
       return {
         src,
+        iframeRect: rect ? { width: rect.width, height: rect.height } : null,
         blobReadable,
-        showsC: text.includes('R108 R2 T1 fast C revision'),
+        text,
         urls: [...record.releasedUrls],
         currentUrl: record.currentUrl?.url ?? null,
         currentUrlLive: record.currentUrl?.live ?? null,
+        stat: { size: record.size, revision: record.revision },
         urlCalls: record.urlCalls,
         maxInFlight: record.maxUrlInFlight,
         inFlight: record.urlInFlight,
         callRevisions: record.urlCallLog.map((call) => call.revision),
+        cached: record.urlCallLog.map((call) => call.cached),
+        rootText: document.getElementById('root').textContent ?? '',
+        retryButtons: document.querySelectorAll('[role="button"][aria-label="重试"]').length,
       };
     }, path);
-    const summary = { maxInFlight: final.maxInFlight, urlCalls: final.urlCalls, callRevisions: final.callRevisions, displayedUrlReleased: final.urls.includes(final.src), blobReadable: final.blobReadable, currentMatchesDisplayed: final.currentUrl === final.src, showsC: final.showsC };
+    const summary = { maxInFlight: final.maxInFlight, urlCalls: final.urlCalls, callRevisions: final.callRevisions, cached: final.cached, displayedUrlReleased: final.urls.includes(final.src), blobReadable: final.blobReadable, currentMatchesDisplayed: final.currentUrl === final.src, showsC: final.text.includes(C_MARKER), showsB: final.text.includes(B_MARKER) };
     assert.ok(
       final.maxInFlight === 1
       && final.inFlight === 0
-      && final.urlCalls === 3
-      && JSON.stringify(final.callRevisions) === JSON.stringify([0, 1, 2])
+      && final.urlCalls === 4
+      && JSON.stringify(final.callRevisions) === JSON.stringify([0, 1, 1, 2])
+      && JSON.stringify(final.cached) === JSON.stringify([false, false, true, false])
+      && final.stat.size === 3072 && final.stat.revision === 2
+      && final.src && final.src.startsWith('blob:')
+      && final.src !== stale.oldBUrl
       && final.currentUrl === final.src
       && final.currentUrlLive === true
       && !final.urls.includes(final.src)
+      && final.urls.includes(stale.oldBUrl)
       && final.blobReadable
-      && final.showsC,
-      `T1 real-browser single-flight failed (maxInFlight must be 1; the displayed final C Blob URL must be live and readable): ${JSON.stringify({ ...summary, released: final.urls, currentUrl: final.currentUrl })}`,
+      && final.text.includes(C_MARKER) && !final.text.includes(B_MARKER)
+      && final.iframeRect && final.iframeRect.height >= 220 && final.iframeRect.width > 0
+      && !final.rootText.includes('文件已更新') && final.retryButtons === 0
+      && final.rootText.includes('3.0 KB'),
+      `T1 retry must show the fresh readable C Blob URL and never the discarded B URL: ${JSON.stringify({ ...summary, released: final.urls, currentUrl: final.currentUrl, oldBUrl: stale.oldBUrl })}`,
     );
   });
 
@@ -1183,6 +1256,7 @@ try {
       const record = window.fixture.files.get(path);
       record.deleted = false;
       record.size = 20 * 1024 * 1024 + 1;
+      record.latest = { size: 20 * 1024 * 1024 + 1, modifiedAt: record.modifiedAt, revision: record.revision };
       record.urlCalls = 0;
       record.urlInFlight = 0;
       record.maxUrlInFlight = 0;
@@ -1256,15 +1330,16 @@ try {
     await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
   });
 
-  await test('R108 R2 T3 真实浏览器：读取在途跨门限后又变小，不并发不读超限版本，尾随读取后的最终 Blob URL 有效', async () => {
+  await test('R135 MFO-1 T3 真实浏览器：在途读跨门限又变小时回滚缓存旧 URL 被拒，不显示旧帧，一键重试显示最新小修订', async () => {
     const path = '/w/t3-inflight.pdf';
+    const C_MARKER = 'R135 MFO-1 T3 latest small revision C';
     await page.evaluate((path) => {
       window.fixture.setPlatform('web');
       window.fixture.setCompact(false);
       window.fixture.setPaneWidth(null);
       const record = window.fixture.files.get(path);
-      record.deleted = false;
-      record.size = 1024;
+      window.fixture.resetFile(path, 1024);
+      record.bytes = new TextEncoder().encode('%PDF-1.4\n% R135 MFO-1 T3 initial revision A\n%%EOF');
       record.urlCalls = 0;
       record.urlInFlight = 0;
       record.maxUrlInFlight = 0;
@@ -1289,25 +1364,546 @@ try {
       return { urlCalls: record.urlCalls, maxInFlight: record.maxUrlInFlight, inFlight: record.urlInFlight };
     }, path);
     assert.equal(over.urlCalls, 1, `the over-limit revision triggers ZERO reads: ${JSON.stringify(over)}`);
-    // Shrink back under the limit while the original call is STILL pending: no overlap allowed.
-    await page.evaluate((path) => window.fixture.emitChanged(path, 2048), path);
+    // Shrink back under the limit with new C bytes while the original call is STILL pending.
+    await page.evaluate(({ path, marker }) => {
+      const bytesC = new TextEncoder().encode(`%PDF-1.4\n% ${marker}\n%%EOF`);
+      window.fixture.changeFile(path, bytesC, 2048);
+    }, { path, marker: C_MARKER });
     await page.waitForTimeout(220);
     const during = await page.evaluate((path) => {
       const record = window.fixture.files.get(path);
       return { urlCalls: record.urlCalls, maxInFlight: record.maxUrlInFlight, inFlight: record.urlInFlight, iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length };
     }, path);
-    // Release the original call. Only now may one trailing read for the latest small revision start.
+    assert.ok(during.urlCalls === 1 && during.maxInFlight === 1 && during.inFlight === 1 && during.iframes === 0, `while the old call is still pending the shrunk revision waits without overlapping or showing a stale frame: ${JSON.stringify(during)}`);
+    // Release the original call. The faithful host adopts its old revision-0 snapshot,
+    // rolling the public stat back to (1024, revision 0) and installing cached blob:A.
+    // The single trailing read is answered from that cache; it must be refused.
     await page.evaluate((path) => window.fixture.releaseHeldUrl(path), path);
     await page.waitForFunction((path) => {
       const record = window.fixture.files.get(path);
-      return record.urlInFlight === 0 && record.urlCalls === 2;
+      const text = document.getElementById('root').textContent ?? '';
+      return record.urlCalls === 2 && record.urlInFlight === 0 && text.includes('文件已更新') && text.includes('重试');
     }, path);
+    await page.waitForTimeout(250);
+    const stale = await page.evaluate((path) => {
+      const record = window.fixture.files.get(path);
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      const retryEl = document.querySelector('[role="button"][aria-label="重试"]');
+      const retryRect = retryEl?.getBoundingClientRect();
+      return {
+        src: iframe?.getAttribute('src') ?? null,
+        iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+        text: document.getElementById('root').textContent ?? '',
+        retryRect: retryRect ? { width: retryRect.width, height: retryRect.height } : null,
+        oldAUrl: record.currentUrl?.url ?? null,
+        stat: { size: record.size, revision: record.revision },
+        latest: { ...record.latest },
+        urlCalls: record.urlCalls,
+        maxInFlight: record.maxUrlInFlight,
+        inFlight: record.urlInFlight,
+        callRevisions: record.urlCallLog.map((call) => call.revision),
+        callSizes: record.urlCallLog.map((call) => call.size),
+        cached: record.urlCallLog.map((call) => call.cached),
+      };
+    }, path);
+    const staleSummary = { maxInFlight: stale.maxInFlight, urlCalls: stale.urlCalls, callRevisions: stale.callRevisions, cached: stale.cached, stat: stale.stat, iframes: stale.iframes };
+    // RED on 85a72f2b: the old controller published cached blob:A (revision 0) into the iframe.
+    assert.ok(
+      stale.maxInFlight === 1 && stale.inFlight === 0 && stale.urlCalls === 2
+      && JSON.stringify(stale.callRevisions) === JSON.stringify([0, 0])
+      && JSON.stringify(stale.cached) === JSON.stringify([false, true])
+      && !stale.callRevisions.includes(1)
+      && !stale.callSizes.includes(20 * 1024 * 1024 + 1)
+      && stale.stat.size === 1024 && stale.stat.revision === 0
+      && stale.latest.size === 2048 && stale.latest.revision === 2
+      && stale.iframes === 0 && stale.src === null
+      && stale.oldAUrl !== null
+      && stale.text.includes('文件已更新') && stale.text.includes('重试')
+      && stale.text.includes('2.0 KB') && !stale.text.includes('1.0 KB')
+      && stale.retryRect && stale.retryRect.width > 0 && stale.retryRect.height >= 52,
+      `T3 must refuse the rolled-back cached old URL and keep showing the newest observed size 2.0 KB with a retry action: ${JSON.stringify(staleSummary)}`,
+    );
+    await pressButton('重试');
     await page.waitForSelector('iframe[data-testid="file-open-preview"]');
-    await page.waitForTimeout(260);
+    await page.waitForFunction(() => !(document.getElementById('root').textContent ?? '').includes('文件已更新'));
+    await page.waitForTimeout(180);
     const final = await page.evaluate(async (path) => {
       const record = window.fixture.files.get(path);
       const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
       const src = iframe?.getAttribute('src') ?? null;
+      const rect = iframe?.getBoundingClientRect();
+      let blobReadable = false;
+      let text = '';
+      try {
+        const response = await fetch(src);
+        text = await response.text();
+        blobReadable = response.ok;
+      } catch {
+        blobReadable = false;
+      }
+      return {
+        src,
+        iframeRect: rect ? { width: rect.width, height: rect.height } : null,
+        blobReadable,
+        blobText: text,
+        urls: [...record.releasedUrls],
+        currentUrl: record.currentUrl?.url ?? null,
+        currentUrlLive: record.currentUrl?.live ?? null,
+        stat: { size: record.size, revision: record.revision },
+        urlCalls: record.urlCalls,
+        maxInFlight: record.maxUrlInFlight,
+        inFlight: record.urlInFlight,
+        callRevisions: record.urlCallLog.map((call) => call.revision),
+        callSizes: record.urlCallLog.map((call) => call.size),
+        cached: record.urlCallLog.map((call) => call.cached),
+        rootText: document.getElementById('root').textContent ?? '',
+        retryButtons: document.querySelectorAll('[role="button"][aria-label="重试"]').length,
+      };
+    }, path);
+    const summary = { maxInFlight: final.maxInFlight, urlCalls: final.urlCalls, callRevisions: final.callRevisions, callSizes: final.callSizes, cached: final.cached, displayedUrlReleased: final.urls.includes(final.src), blobReadable: final.blobReadable, currentMatchesDisplayed: final.currentUrl === final.src, showsC: final.blobText.includes(C_MARKER) };
+    assert.ok(
+      final.maxInFlight === 1
+      && final.inFlight === 0
+      && final.urlCalls === 3
+      && JSON.stringify(final.callRevisions) === JSON.stringify([0, 0, 2])
+      && JSON.stringify(final.cached) === JSON.stringify([false, true, false])
+      && !final.callRevisions.includes(1)
+      && !final.callSizes.includes(20 * 1024 * 1024 + 1)
+      && final.stat.size === 2048 && final.stat.revision === 2
+      && final.src && final.src.startsWith('blob:')
+      && final.src !== stale.oldAUrl
+      && final.currentUrl === final.src
+      && final.currentUrlLive === true
+      && !final.urls.includes(final.src)
+      && final.urls.includes(stale.oldAUrl)
+      && final.blobReadable
+      && final.blobText.includes(C_MARKER)
+      && final.iframeRect && final.iframeRect.height >= 220 && final.iframeRect.width > 0
+      && final.rootText.includes('t3-inflight.pdf') && final.rootText.includes('2.0 KB')
+      && !final.rootText.includes('文件已更新') && final.retryButtons === 0,
+      `T3 retry must show the fresh readable latest small C Blob URL with no over-limit read: ${JSON.stringify({ ...summary, released: final.urls, currentUrl: final.currentUrl })}`,
+    );
+  });
+
+  await test('R135 MFO-1 门限保真：慢 B 回滚后门限仍显示已观测最新超限大小，显式批准经公开重读取得最新 C', async () => {
+    const path = '/w/stale-gate.pdf';
+    const OVER = 20 * 1024 * 1024 + 1;
+    const B_MARKER = 'R135 MFO-1 gate slow B revision';
+    const C_MARKER = 'R135 MFO-1 gate over-limit C revision';
+    await page.evaluate((path) => {
+      window.fixture.setPlatform('web');
+      window.fixture.setCompact(false);
+      window.fixture.setPaneWidth(null);
+      const record = window.fixture.files.get(path);
+      window.fixture.resetFile(path, 1024);
+      record.bytes = new TextEncoder().encode('%PDF-1.4\n% R135 MFO-1 gate initial A\n%%EOF');
+      record.urlCalls = 0;
+      record.urlInFlight = 0;
+      record.maxUrlInFlight = 0;
+      record.currentUrl = null;
+      record.urlCallLog.length = 0;
+      record.releasedUrls.length = 0;
+      window.fixture.releaseHeldUrl(path);
+      window.fixture.resetUrlCalls();
+      window.fixture.switchFile(path);
+    }, path);
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    const initialSrc = await page.getAttribute('iframe[data-testid="file-open-preview"]', 'src');
+    await page.evaluate(({ path, marker }) => {
+      window.fixture.holdNextUrl(path);
+      window.fixture.changeFile(path, new TextEncoder().encode(`%PDF-1.4\n% ${marker}\n%%EOF`), 2048);
+    }, { path, marker: B_MARKER });
+    await page.waitForFunction((path) => {
+      const record = window.fixture.files.get(path);
+      return record.urlCalls === 2 && record.urlInFlight === 1;
+    }, path);
+    // C grows over the auto-preview limit while slow B is still in flight: zero new reads, gate now.
+    await page.evaluate(({ path, marker, OVER }) => {
+      window.fixture.changeFile(path, new TextEncoder().encode(`%PDF-1.4\n% ${marker}\n%%EOF`), OVER);
+    }, { path, marker: C_MARKER, OVER });
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    const beforeRelease = await page.evaluate((path) => {
+      const record = window.fixture.files.get(path);
+      return { urlCalls: record.urlCalls, maxInFlight: record.maxUrlInFlight, inFlight: record.urlInFlight, iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length };
+    }, path);
+    assert.equal(beforeRelease.urlCalls, 2, 'crossing the gate adds zero reads while B is pending');
+    assert.equal(beforeRelease.inFlight, 1);
+    assert.equal(beforeRelease.iframes, 0, 'the old A frame is retired immediately at the gate');
+    // Releasing B makes the real host adopt the older B snapshot: public stat rolls back to 2048,
+    // while the newest observed snapshot C is 20 MB + 1 B (over-limit gate).
+    await page.evaluate((path) => window.fixture.releaseHeldUrl(path), path);
+    await page.waitForFunction((path) => {
+      const record = window.fixture.files.get(path);
+      return record.urlInFlight === 0 && record.revision === 1 && record.size === 2048;
+    }, path);
+    await page.waitForTimeout(220);
+    const stale = await page.evaluate((path) => {
+      const record = window.fixture.files.get(path);
+      const gate = document.querySelector('[role="button"][aria-label="加载 PDF 预览"]');
+      const gateRect = gate?.getBoundingClientRect();
+      return {
+        text: document.getElementById('root').textContent ?? '',
+        gateRect: gateRect ? { width: gateRect.width, height: gateRect.height } : null,
+        gateButtons: document.querySelectorAll('[role="button"][aria-label="加载 PDF 预览"]').length,
+        iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+        stat: { size: record.size, revision: record.revision },
+        latest: { ...record.latest },
+        oldBUrl: record.currentUrl?.url ?? null,
+        currentUrlLive: record.currentUrl?.live ?? null,
+        urlCalls: record.urlCalls,
+        maxInFlight: record.maxUrlInFlight,
+        inFlight: record.urlInFlight,
+        callRevisions: record.urlCallLog.map((call) => call.revision),
+        cached: record.urlCallLog.map((call) => call.cached),
+      };
+    }, path);
+    const staleSummary = { stat: stale.stat, latest: stale.latest, urlCalls: stale.urlCalls, callRevisions: stale.callRevisions, cached: stale.cached, iframes: stale.iframes };
+    // RED on 85a72f2b: no rollback guard/getKnownSize => label and gate are sized by rolled-back 2.0 KB B.
+    assert.ok(
+      stale.urlCalls === 2 && JSON.stringify(stale.callRevisions) === JSON.stringify([0, 1])
+      && JSON.stringify(stale.cached) === JSON.stringify([false, false])
+      && stale.stat.size === 2048 && stale.stat.revision === 1
+      && stale.latest.size === OVER && stale.latest.revision === 2
+      && stale.iframes === 0 && stale.gateButtons === 1
+      && stale.gateRect && stale.gateRect.width > 0 && stale.gateRect.height >= 52
+      && stale.oldBUrl !== null && stale.oldBUrl !== initialSrc
+      && stale.text.includes('stale-gate.pdf')
+      && stale.text.includes('20.00 MB') && !stale.text.includes('2.0 KB')
+      && stale.text.includes('自动预览上限'),
+      `the gate must show the newest observed over-limit size 20.00 MB, never the rolled-back 2.0 KB B: ${JSON.stringify(staleSummary)}`,
+    );
+    // Explicit approval on the stale-cache gate: public readBytes() advances the host to C first.
+    await pressButton('加载 PDF 预览');
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    await page.waitForFunction((path) => {
+      const record = window.fixture.files.get(path);
+      return record.urlInFlight === 0 && record.revision === 2 && record.urlCalls === 3;
+    }, path);
+    await page.waitForTimeout(180);
+    const final = await page.evaluate(async (path) => {
+      const record = window.fixture.files.get(path);
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      const src = iframe?.getAttribute('src') ?? null;
+      const rect = iframe?.getBoundingClientRect();
+      let blobReadable = false;
+      let blobText = '';
+      try {
+        const response = await fetch(src);
+        blobText = await response.text();
+        blobReadable = response.ok;
+      } catch {
+        blobReadable = false;
+      }
+      return {
+        src,
+        iframeRect: rect ? { width: rect.width, height: rect.height } : null,
+        blobReadable,
+        blobText,
+        urls: [...record.releasedUrls],
+        currentUrl: record.currentUrl?.url ?? null,
+        currentUrlLive: record.currentUrl?.live ?? null,
+        stat: { size: record.size, revision: record.revision },
+        urlCalls: record.urlCalls,
+        maxInFlight: record.maxUrlInFlight,
+        inFlight: record.urlInFlight,
+        callRevisions: record.urlCallLog.map((call) => call.revision),
+        cached: record.urlCallLog.map((call) => call.cached),
+        rootText: document.getElementById('root').textContent ?? '',
+        closeButtons: document.querySelectorAll('[role="button"][aria-label="关闭预览"]').length,
+        gateButtons: document.querySelectorAll('[role="button"][aria-label="加载 PDF 预览"]').length,
+        retryButtons: document.querySelectorAll('[role="button"][aria-label="重试"]').length,
+      };
+    }, path);
+    const summary = { maxInFlight: final.maxInFlight, urlCalls: final.urlCalls, callRevisions: final.callRevisions, cached: final.cached, displayedUrlReleased: final.urls.includes(final.src), blobReadable: final.blobReadable, currentMatchesDisplayed: final.currentUrl === final.src, showsC: final.blobText.includes(C_MARKER), showsB: final.blobText.includes(B_MARKER) };
+    assert.ok(
+      final.maxInFlight === 1 && final.inFlight === 0 && final.urlCalls === 3
+      && JSON.stringify(final.callRevisions) === JSON.stringify([0, 1, 2])
+      && JSON.stringify(final.cached) === JSON.stringify([false, false, false])
+      && final.stat.size === OVER && final.stat.revision === 2
+      && final.src && final.src.startsWith('blob:')
+      && final.src !== stale.oldBUrl
+      && final.currentUrl === final.src && final.currentUrlLive === true
+      && !final.urls.includes(final.src) && final.urls.includes(stale.oldBUrl)
+      && final.blobReadable && final.blobText.includes(C_MARKER) && !final.blobText.includes(B_MARKER)
+      && final.iframeRect && final.iframeRect.height >= 220 && final.iframeRect.width > 0
+      && final.rootText.includes('stale-gate.pdf') && final.rootText.includes('20.00 MB')
+      && final.closeButtons === 1 && final.gateButtons === 0 && final.retryButtons === 0,
+      `explicit approval must publish the fresh C URL (never cached B), live and readable: ${JSON.stringify({ ...summary, released: final.urls, currentUrl: final.currentUrl, oldBUrl: stale.oldBUrl })}`,
+    );
+  });
+
+  await test('R135 MFO-2 桌面宽屏：自动小 PDF 读取失败显示中文错误与「重试」，一键重试恢复预览', async () => {
+    const path = '/w/retry-auto.pdf';
+    await page.evaluate((path) => {
+      window.fixture.setPlatform('web');
+      window.fixture.setCompact(false);
+      window.fixture.setPaneWidth(null);
+      const record = window.fixture.files.get(path);
+      window.fixture.resetFile(path, 1024);
+      record.bytes = new TextEncoder().encode('%PDF-1.4\n% R135 MFO-2 retry-auto recovered\n%%EOF');
+      record.urlCalls = 0;
+      record.urlInFlight = 0;
+      record.maxUrlInFlight = 0;
+      record.currentUrl = null;
+      record.urlCallLog.length = 0;
+      record.releasedUrls.length = 0;
+      window.fixture.resetUrlCalls();
+      window.fixture.failNextRead(path, 'File unavailable.');
+      window.fixture.switchFile(path);
+    }, path);
+    await page.waitForFunction(() => {
+      const text = document.getElementById('root').textContent ?? '';
+      return text.includes('暂时无法读取此文件') && text.includes('重试');
+    });
+    await page.waitForSelector('[role="button"][aria-label="重试"]');
+    const failed = await page.evaluate((path) => {
+      const record = window.fixture.files.get(path);
+      const retryEl = document.querySelector('[role="button"][aria-label="重试"]');
+      const alertEl = [...document.querySelectorAll('[role="alert"]')].find((n) => n.textContent.includes('暂时无法读取此文件'));
+      const retryRect = retryEl?.getBoundingClientRect();
+      const alertRect = alertEl?.getBoundingClientRect();
+      return {
+        text: document.getElementById('root').textContent ?? '',
+        iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+        retryButtons: document.querySelectorAll('[role="button"][aria-label="重试"]').length,
+        retryRect: retryRect ? { width: retryRect.width, height: retryRect.height } : null,
+        alertRect: alertRect ? { width: alertRect.width, height: alertRect.height } : null,
+        closeButtons: document.querySelectorAll('[role="button"][aria-label="关闭预览"]').length,
+        urlCalls: record.urlCalls,
+        maxInFlight: record.maxUrlInFlight,
+      };
+    }, path);
+    assert.ok(
+      failed.iframes === 0 && failed.retryButtons === 1 && failed.closeButtons === 0
+      && failed.urlCalls === 1 && failed.maxInFlight <= 1
+      && failed.retryRect && failed.retryRect.width > 0 && failed.retryRect.height >= 52
+      && failed.alertRect && failed.alertRect.width > 0 && failed.alertRect.height > 0
+      && failed.text.includes('retry-auto.pdf')
+      && !failed.text.includes('File unavailable'),
+      `automatic error state must show the Chinese message and a real retry button: ${JSON.stringify(failed)}`,
+    );
+    await pressButton('重试');
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    await page.waitForFunction(() => !(document.getElementById('root').textContent ?? '').includes('暂时无法读取此文件'));
+    await page.waitForTimeout(160);
+    const ready = await page.evaluate(async (path) => {
+      const record = window.fixture.files.get(path);
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      const src = iframe?.getAttribute('src') ?? null;
+      const rect = iframe?.getBoundingClientRect();
+      let blobReadable = false;
+      let blobText = '';
+      try {
+        const response = await fetch(src);
+        blobText = await response.text();
+        blobReadable = response.ok;
+      } catch {
+        blobReadable = false;
+      }
+      return {
+        src,
+        blobReadable,
+        blobText,
+        iframeRect: rect ? { width: rect.width, height: rect.height } : null,
+        rootText: document.getElementById('root').textContent ?? '',
+        alertCount: document.querySelectorAll('[role="alert"]').length,
+        retryButtons: document.querySelectorAll('[role="button"][aria-label="重试"]').length,
+        urlCalls: record.urlCalls,
+        maxInFlight: record.maxUrlInFlight,
+        inFlight: record.urlInFlight,
+        callRevisions: record.urlCallLog.map((call) => call.revision),
+        cached: record.urlCallLog.map((call) => call.cached),
+        currentUrl: record.currentUrl?.url ?? null,
+        currentUrlLive: record.currentUrl?.live ?? null,
+        urls: [...record.releasedUrls],
+      };
+    }, path);
+    assert.ok(
+      ready.urlCalls === 2 && ready.inFlight === 0 && ready.maxInFlight === 1
+      && JSON.stringify(ready.callRevisions) === JSON.stringify([0, 0])
+      && JSON.stringify(ready.cached) === JSON.stringify([false, false])
+      && ready.src && ready.src.startsWith('blob:')
+      && ready.currentUrl === ready.src && ready.currentUrlLive === true && !ready.urls.includes(ready.src)
+      && ready.blobReadable && ready.blobText.includes('R135 MFO-2 retry-auto recovered')
+      && ready.iframeRect && ready.iframeRect.height >= 220 && ready.iframeRect.width > 0
+      && ready.rootText.includes('retry-auto.pdf') && !ready.rootText.includes('暂时无法读取此文件')
+      && ready.alertCount === 0 && ready.retryButtons === 0,
+      `one retry click must re-read the automatic small PDF and recover the live frame: ${JSON.stringify(ready)}`,
+    );
+  });
+
+  await test('R135 MFO-2 桌面宽屏：手动大 PDF 加载失败后一键「重试」直接恢复，无需先关闭再加载', async () => {
+    const path = '/w/retry-manual.pdf';
+    const OVER = 20 * 1024 * 1024 + 1;
+    await page.evaluate(({ path, OVER }) => {
+      window.fixture.setPlatform('web');
+      window.fixture.setCompact(false);
+      window.fixture.setPaneWidth(null);
+      const record = window.fixture.files.get(path);
+      window.fixture.resetFile(path, OVER);
+      record.bytes = new TextEncoder().encode('%PDF-1.4\n% R135 MFO-2 retry-manual recovered\n%%EOF');
+      record.urlCalls = 0;
+      record.urlInFlight = 0;
+      record.maxUrlInFlight = 0;
+      record.currentUrl = null;
+      record.urlCallLog.length = 0;
+      record.releasedUrls.length = 0;
+      window.fixture.resetUrlCalls();
+      window.fixture.switchFile(path);
+    }, { path, OVER });
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    const gated = await page.evaluate((path) => {
+      const record = window.fixture.files.get(path);
+      return { urlCalls: record.urlCalls, iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length, retryButtons: document.querySelectorAll('[role="button"][aria-label="重试"]').length };
+    }, path);
+    assert.deepEqual(gated, { urlCalls: 0, iframes: 0, retryButtons: 0 }, 'a gated large PDF has no retry button and no reads before approval');
+    await page.evaluate((path) => window.fixture.failNextRead(path, 'Transport not connected'), path);
+    await pressButton('加载 PDF 预览');
+    await page.waitForFunction(() => {
+      const text = document.getElementById('root').textContent ?? '';
+      return text.includes('与主机的连接已断开') && text.includes('重试');
+    });
+    const failed = await page.evaluate((path) => {
+      const record = window.fixture.files.get(path);
+      const retryEl = document.querySelector('[role="button"][aria-label="重试"]');
+      const alertEl = [...document.querySelectorAll('[role="alert"]')].find((n) => n.textContent.includes('与主机的连接已断开'));
+      const retryRect = retryEl?.getBoundingClientRect();
+      const alertRect = alertEl?.getBoundingClientRect();
+      return {
+        text: document.getElementById('root').textContent ?? '',
+        iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+        retryButtons: document.querySelectorAll('[role="button"][aria-label="重试"]').length,
+        closeButtons: document.querySelectorAll('[role="button"][aria-label="关闭预览"]').length,
+        gateButtons: document.querySelectorAll('[role="button"][aria-label="加载 PDF 预览"]').length,
+        retryRect: retryRect ? { width: retryRect.width, height: retryRect.height } : null,
+        alertRect: alertRect ? { width: alertRect.width, height: alertRect.height } : null,
+        urlCalls: record.urlCalls,
+        maxInFlight: record.maxUrlInFlight,
+      };
+    }, path);
+    assert.ok(
+      failed.iframes === 0 && failed.retryButtons === 1 && failed.closeButtons === 1 && failed.gateButtons === 0
+      && failed.urlCalls === 1 && failed.maxInFlight <= 1
+      && failed.retryRect && failed.retryRect.width > 0 && failed.retryRect.height >= 52
+      && failed.alertRect && failed.alertRect.width > 0 && failed.alertRect.height > 0
+      && failed.text.includes('retry-manual.pdf')
+      && !failed.text.includes('Transport not connected'),
+      `manual error state must keep the manual approval and offer direct retry: ${JSON.stringify(failed)}`,
+    );
+    // One click on retry directly re-reads as a manual load: no close()/gate/approve() two-step.
+    await pressButton('重试');
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    await page.waitForFunction(() => !(document.getElementById('root').textContent ?? '').includes('与主机的连接已断开'));
+    await page.waitForTimeout(160);
+    const ready = await page.evaluate(async (path) => {
+      const record = window.fixture.files.get(path);
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      const src = iframe?.getAttribute('src') ?? null;
+      const rect = iframe?.getBoundingClientRect();
+      let blobReadable = false;
+      let blobText = '';
+      try {
+        const response = await fetch(src);
+        blobText = await response.text();
+        blobReadable = response.ok;
+      } catch {
+        blobReadable = false;
+      }
+      return {
+        src,
+        blobReadable,
+        blobText,
+        iframeRect: rect ? { width: rect.width, height: rect.height } : null,
+        rootText: document.getElementById('root').textContent ?? '',
+        alertCount: document.querySelectorAll('[role="alert"]').length,
+        retryButtons: document.querySelectorAll('[role="button"][aria-label="重试"]').length,
+        closeButtons: document.querySelectorAll('[role="button"][aria-label="关闭预览"]').length,
+        urlCalls: record.urlCalls,
+        maxInFlight: record.maxUrlInFlight,
+        inFlight: record.urlInFlight,
+        callRevisions: record.urlCallLog.map((call) => call.revision),
+        cached: record.urlCallLog.map((call) => call.cached),
+        currentUrl: record.currentUrl?.url ?? null,
+        currentUrlLive: record.currentUrl?.live ?? null,
+        urls: [...record.releasedUrls],
+      };
+    }, path);
+    assert.ok(
+      ready.urlCalls === 2 && ready.inFlight === 0 && ready.maxInFlight === 1
+      && JSON.stringify(ready.callRevisions) === JSON.stringify([0, 0])
+      && JSON.stringify(ready.cached) === JSON.stringify([false, false])
+      && ready.src && ready.src.startsWith('blob:')
+      && ready.currentUrl === ready.src && ready.currentUrlLive === true && !ready.urls.includes(ready.src)
+      && ready.blobReadable && ready.blobText.includes('R135 MFO-2 retry-manual recovered')
+      && ready.iframeRect && ready.iframeRect.height >= 220 && ready.iframeRect.width > 0
+      && ready.rootText.includes('retry-manual.pdf') && ready.rootText.includes('20.00 MB')
+      && !ready.rootText.includes('与主机的连接已断开')
+      && ready.alertCount === 0 && ready.retryButtons === 0 && ready.closeButtons === 1,
+      `manual retry must recover directly into the approved live preview with close still available: ${JSON.stringify(ready)}`,
+    );
+  });
+
+  await test('R135 MFO-2 390 宽移动端：自动小 PDF 错误与「重试」按钮在面板边界内像素可见，真实点击恢复 iframe', async () => {
+    const path = '/w/retry-mobile.pdf';
+    await page.evaluate((path) => {
+      window.fixture.setPlatform('web');
+      window.fixture.setPaneWidth(390);
+      window.fixture.setCompact(true);
+      const record = window.fixture.files.get(path);
+      window.fixture.resetFile(path, 2048);
+      record.bytes = new TextEncoder().encode('%PDF-1.4\n% R135 MFO-2 retry-mobile recovered\n%%EOF');
+      record.urlCalls = 0;
+      record.urlInFlight = 0;
+      record.maxUrlInFlight = 0;
+      record.currentUrl = null;
+      record.urlCallLog.length = 0;
+      record.releasedUrls.length = 0;
+      window.fixture.resetUrlCalls();
+      window.fixture.failNextRead(path, 'Timeout waiting for message (60000ms)');
+      window.fixture.switchFile(path);
+    }, path);
+    await page.waitForFunction(() => {
+      const text = document.getElementById('root').textContent ?? '';
+      return text.includes('读取超时') && text.includes('重试');
+    });
+    const failed = await page.evaluate((path) => {
+      const record = window.fixture.files.get(path);
+      const bounds = document.querySelector('[data-pane-bounds]').getBoundingClientRect();
+      const retryEl = document.querySelector('[role="button"][aria-label="重试"]');
+      const alertEl = [...document.querySelectorAll('[role="alert"]')].find((n) => n.textContent.includes('读取超时'));
+      const retry = retryEl.getBoundingClientRect();
+      const alert = alertEl.getBoundingClientRect();
+      return {
+        bounds: { left: bounds.left, right: bounds.right, width: bounds.width },
+        retry: { left: retry.left, right: retry.right, width: retry.width, height: retry.height },
+        alert: { left: alert.left, right: alert.right, width: alert.width, height: alert.height },
+        text: document.getElementById('root').textContent ?? '',
+        iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+        retryButtons: document.querySelectorAll('[role="button"][aria-label="重试"]').length,
+        urlCalls: record.urlCalls,
+        maxInFlight: record.maxUrlInFlight,
+      };
+    }, path);
+    assert.ok(
+      failed.bounds.width === 390 && failed.iframes === 0 && failed.retryButtons === 1
+      && failed.urlCalls === 1 && failed.maxInFlight <= 1
+      && failed.retry.width > 0 && failed.retry.height >= 52
+      && failed.retry.left >= failed.bounds.left && failed.retry.right <= failed.bounds.right + 1
+      && failed.alert.width > 0 && failed.alert.height > 0
+      && failed.alert.left >= failed.bounds.left && failed.alert.right <= failed.bounds.right + 1
+      && failed.text.includes('retry-mobile.pdf') && !failed.text.includes('Timeout waiting for message'),
+      `390px automatic error layout must keep the Chinese message and retry button visible inside the panel: ${JSON.stringify(failed)}`,
+    );
+    await pressButton('重试');
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    await page.waitForFunction(() => !(document.getElementById('root').textContent ?? '').includes('读取超时'));
+    await page.waitForTimeout(160);
+    const ready = await page.evaluate(async (path) => {
+      const record = window.fixture.files.get(path);
+      const bounds = document.querySelector('[data-pane-bounds]').getBoundingClientRect();
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      const src = iframe?.getAttribute('src') ?? null;
+      const rect = iframe.getBoundingClientRect();
       let blobReadable = false;
       try {
         const response = await fetch(src);
@@ -1317,35 +1913,261 @@ try {
         blobReadable = false;
       }
       return {
-        src,
         blobReadable,
-        urls: [...record.releasedUrls],
-        currentUrl: record.currentUrl?.url ?? null,
-        currentUrlLive: record.currentUrl?.live ?? null,
+        iframe: { left: rect.left, right: rect.right, width: rect.width, height: rect.height },
+        bounds: { left: bounds.left, right: bounds.right, width: bounds.width },
+        rootText: document.getElementById('root').textContent ?? '',
+        alertCount: document.querySelectorAll('[role="alert"]').length,
+        retryButtons: document.querySelectorAll('[role="button"][aria-label="重试"]').length,
         urlCalls: record.urlCalls,
         maxInFlight: record.maxUrlInFlight,
         inFlight: record.urlInFlight,
-        callRevisions: record.urlCallLog.map((call) => call.revision),
-        callSizes: record.urlCallLog.map((call) => call.size),
-        text: document.getElementById('root').textContent ?? '',
+        cached: record.urlCallLog.map((call) => call.cached),
+        currentUrl: record.currentUrl?.url ?? null,
+        currentUrlLive: record.currentUrl?.live ?? null,
       };
     }, path);
-    const summary = { over, during, maxInFlight: final.maxInFlight, urlCalls: final.urlCalls, callRevisions: final.callRevisions, callSizes: final.callSizes, displayedUrlReleased: final.urls.includes(final.src), blobReadable: final.blobReadable, currentMatchesDisplayed: final.currentUrl === final.src };
     assert.ok(
-      final.maxInFlight === 1
-      && final.inFlight === 0
-      && final.urlCalls === 2
-      && JSON.stringify(final.callRevisions) === JSON.stringify([0, 2])
-      && !final.callRevisions.includes(1)
-      && !final.callSizes.includes(20 * 1024 * 1024 + 1)
-      && final.currentUrl === final.src
-      && final.currentUrlLive === true
-      && !final.urls.includes(final.src)
-      && final.blobReadable
-      && final.text.includes('t3-inflight.pdf'),
-      `T3 real-browser single-flight failed (no over-limit read, maxInFlight=1, final trailing Blob URL live): ${JSON.stringify({ ...summary, released: final.urls, currentUrl: final.currentUrl })}`,
+      ready.urlCalls === 2 && ready.inFlight === 0 && ready.maxInFlight === 1
+      && JSON.stringify(ready.cached) === JSON.stringify([false, false])
+      && ready.blobReadable && ready.currentUrlLive === true
+      && ready.bounds.width === 390
+      && ready.iframe.left >= ready.bounds.left && ready.iframe.right <= ready.bounds.right + 1
+      && ready.iframe.width > 0 && ready.iframe.height >= 220
+      && ready.rootText.includes('retry-mobile.pdf') && ready.rootText.includes('2.0 KB')
+      && !ready.rootText.includes('读取超时') && ready.alertCount === 0 && ready.retryButtons === 0,
+      `390px retry click must recover a bounded, readable iframe with no error left: ${JSON.stringify(ready)}`,
     );
-    assert.ok(during.urlCalls === 1 && during.maxInFlight === 1 && during.inFlight === 1 && during.iframes === 0, `while the old call is still pending the shrunk revision waits without overlapping or showing a stale frame: ${JSON.stringify(during)}`);
+    await page.evaluate(() => { window.fixture.setPaneWidth(null); window.fixture.setCompact(false); });
+  });
+
+  await test('R135 MFO-2 390 宽移动端：手动大 PDF 加载失败也可直接点「重试」恢复，按钮与 iframe 不溢出', async () => {
+    const path = '/w/retry-manual.pdf';
+    const OVER = 20 * 1024 * 1024 + 1;
+    await page.evaluate(({ path, OVER }) => {
+      window.fixture.setPlatform('web');
+      window.fixture.setPaneWidth(390);
+      window.fixture.setCompact(true);
+      const record = window.fixture.files.get(path);
+      window.fixture.resetFile(path, OVER);
+      record.bytes = new TextEncoder().encode('%PDF-1.4\n% R135 MFO-2 retry-manual mobile recovered\n%%EOF');
+      record.urlCalls = 0;
+      record.urlInFlight = 0;
+      record.maxUrlInFlight = 0;
+      record.currentUrl = null;
+      record.urlCallLog.length = 0;
+      record.releasedUrls.length = 0;
+      window.fixture.resetUrlCalls();
+      window.fixture.switchFile(path);
+    }, { path, OVER });
+    await page.waitForSelector('[role="button"][aria-label="加载 PDF 预览"]');
+    await page.evaluate((path) => window.fixture.failNextRead(path, 'File unavailable.'), path);
+    await pressButton('加载 PDF 预览');
+    await page.waitForFunction(() => {
+      const text = document.getElementById('root').textContent ?? '';
+      return text.includes('暂时无法读取此文件') && text.includes('重试');
+    });
+    const failed = await page.evaluate((path) => {
+      const record = window.fixture.files.get(path);
+      const bounds = document.querySelector('[data-pane-bounds]').getBoundingClientRect();
+      const retryEl = document.querySelector('[role="button"][aria-label="重试"]');
+      const retry = retryEl.getBoundingClientRect();
+      const alertEl = [...document.querySelectorAll('[role="alert"]')].find((n) => n.textContent.includes('暂时无法读取此文件'));
+      const alert = alertEl.getBoundingClientRect();
+      return {
+        bounds: { left: bounds.left, right: bounds.right, width: bounds.width },
+        retry: { left: retry.left, right: retry.right, width: retry.width, height: retry.height },
+        alert: { left: alert.left, right: alert.right, width: alert.width, height: alert.height },
+        text: document.getElementById('root').textContent ?? '',
+        iframes: document.querySelectorAll('iframe[data-testid="file-open-preview"]').length,
+        retryButtons: document.querySelectorAll('[role="button"][aria-label="重试"]').length,
+        closeButtons: document.querySelectorAll('[role="button"][aria-label="关闭预览"]').length,
+        urlCalls: record.urlCalls,
+        maxInFlight: record.maxUrlInFlight,
+      };
+    }, path);
+    assert.ok(
+      failed.bounds.width === 390 && failed.iframes === 0 && failed.retryButtons === 1 && failed.closeButtons === 1
+      && failed.urlCalls === 1 && failed.maxInFlight <= 1
+      && failed.retry.width > 0 && failed.retry.height >= 52
+      && failed.retry.left >= failed.bounds.left && failed.retry.right <= failed.bounds.right + 1
+      && failed.alert.width > 0 && failed.alert.height > 0
+      && failed.alert.left >= failed.bounds.left && failed.alert.right <= failed.bounds.right + 1
+      && failed.text.includes('retry-manual.pdf') && !failed.text.includes('File unavailable'),
+      `390px manual error layout must keep close, Chinese message and retry inside the panel: ${JSON.stringify(failed)}`,
+    );
+    await pressButton('重试');
+    await page.waitForSelector('iframe[data-testid="file-open-preview"]');
+    await page.waitForFunction(() => !(document.getElementById('root').textContent ?? '').includes('暂时无法读取此文件'));
+    await page.waitForTimeout(160);
+    const ready = await page.evaluate(async (path) => {
+      const record = window.fixture.files.get(path);
+      const bounds = document.querySelector('[data-pane-bounds]').getBoundingClientRect();
+      const iframe = document.querySelector('iframe[data-testid="file-open-preview"]');
+      const src = iframe?.getAttribute('src') ?? null;
+      const rect = iframe.getBoundingClientRect();
+      let blobReadable = false;
+      let blobText = '';
+      try {
+        const response = await fetch(src);
+        blobText = await response.text();
+        blobReadable = response.ok;
+      } catch {
+        blobReadable = false;
+      }
+      return {
+        blobReadable,
+        blobText,
+        iframe: { left: rect.left, right: rect.right, width: rect.width, height: rect.height },
+        bounds: { left: bounds.left, right: bounds.right, width: bounds.width },
+        rootText: document.getElementById('root').textContent ?? '',
+        retryButtons: document.querySelectorAll('[role="button"][aria-label="重试"]').length,
+        closeButtons: document.querySelectorAll('[role="button"][aria-label="关闭预览"]').length,
+        urlCalls: record.urlCalls,
+        maxInFlight: record.maxUrlInFlight,
+        inFlight: record.urlInFlight,
+        currentUrl: record.currentUrl?.url ?? null,
+        currentUrlLive: record.currentUrl?.live ?? null,
+      };
+    }, path);
+    assert.ok(
+      ready.urlCalls === 2 && ready.inFlight === 0 && ready.maxInFlight === 1
+      && ready.blobReadable && ready.blobText.includes('R135 MFO-2 retry-manual mobile recovered')
+      && ready.currentUrlLive === true && ready.bounds.width === 390
+      && ready.iframe.left >= ready.bounds.left && ready.iframe.right <= ready.bounds.right + 1
+      && ready.iframe.width > 0 && ready.iframe.height >= 220
+      && ready.rootText.includes('retry-manual.pdf') && ready.rootText.includes('20.00 MB')
+      && !ready.rootText.includes('暂时无法读取此文件')
+      && ready.retryButtons === 0 && ready.closeButtons === 1,
+      `390px manual retry must recover to a bounded approved preview: ${JSON.stringify(ready)}`,
+    );
+    await page.evaluate(() => { window.fixture.setPaneWidth(null); window.fixture.setCompact(false); });
+  });
+
+  await test('R135 MFO-3 真实浏览器：切到新音频文件时旧 playAudio 仍未结束——可见「音频播放中」、禁用叠播，settle 后自动恢复', async () => {
+    await page.evaluate(() => {
+      window.fixture.setPlatform('web');
+      window.fixture.setCompact(false);
+      window.fixture.setPaneWidth(null);
+      window.fixture.playbackDelayMs = 300;
+      window.fixture.resetPlayCalls();
+      window.fixture.releaseHeldPlayback();
+      window.fixture.holdNextPlayback();
+      window.fixture.switchFile('/w/song.mp3');
+    });
+    await page.waitForSelector('[role="button"][aria-label="在 Paseo 内试听"]');
+    await page.waitForFunction(() => {
+      const btn = document.querySelector('[role="button"][aria-label="在 Paseo 内试听"]');
+      return !!btn && btn.getAttribute('aria-disabled') !== 'true';
+    });
+    await pressButton('在 Paseo 内试听');
+    await page.waitForFunction(() => window.fixture.playCalls.length === 1);
+    await page.waitForFunction(() => (document.getElementById('root').textContent ?? '').includes('音频播放中'));
+    const playing = await page.evaluate(() => {
+      const noticeEl = [...document.querySelectorAll('span')].find((n) => n.textContent.includes('音频播放中'));
+      const noticeRect = noticeEl?.getBoundingClientRect();
+      const btn = document.querySelector('[role="button"][aria-label="正在读取或播放…"]');
+      return {
+        text: document.getElementById('root').textContent ?? '',
+        noticeRect: noticeRect ? { width: noticeRect.width, height: noticeRect.height } : null,
+        busyButtonDisabled: btn?.getAttribute('aria-disabled') ?? null,
+        playCalls: window.fixture.playCalls.length,
+      };
+    });
+    // RED on 85a72f2b: no ownership notice exists at all.
+    assert.ok(
+      playing.playCalls === 1 && playing.busyButtonDisabled === 'true'
+      && playing.noticeRect && playing.noticeRect.width > 0 && playing.noticeRect.height > 0
+      && playing.text.includes('音频播放中') && playing.text.includes('song.mp3'),
+      `the current panel must visibly show audio playing while playAudio is pending: ${JSON.stringify(playing)}`,
+    );
+    // Retarget the panel to a brand-new audio file while the old host playAudio is still pending.
+    await page.evaluate(() => window.fixture.switchFile('/w/song-b.mp3'));
+    await page.waitForFunction(() => {
+      const text = document.getElementById('root').textContent ?? '';
+      return text.includes('song-b.mp3') && text.includes('音频播放中');
+    });
+    await page.waitForTimeout(150);
+    const switched = await page.evaluate(() => {
+      const noticeEl = [...document.querySelectorAll('span')].find((n) => n.textContent.includes('音频播放中'));
+      const noticeRect = noticeEl?.getBoundingClientRect();
+      const btn = document.querySelector('[role="button"][aria-label="在 Paseo 内试听"]');
+      const btnRect = btn?.getBoundingClientRect();
+      return {
+        text: document.getElementById('root').textContent ?? '',
+        noticeRect: noticeRect ? { width: noticeRect.width, height: noticeRect.height } : null,
+        buttonExists: !!btn,
+        buttonDisabled: btn?.getAttribute('aria-disabled') ?? null,
+        buttonRect: btnRect ? { width: btnRect.width, height: btnRect.height } : null,
+        buttonOpacity: btn ? getComputedStyle(btn).opacity : null,
+        playCalls: window.fixture.playCalls.length,
+      };
+    });
+    assert.ok(
+      switched.text.includes('song-b.mp3') && switched.text.includes('音频播放中') && switched.text.includes('song.mp3')
+      && switched.noticeRect && switched.noticeRect.width > 0 && switched.noticeRect.height > 0
+      && switched.buttonExists && switched.buttonDisabled === 'true'
+      && switched.buttonRect && switched.buttonRect.width > 0 && switched.buttonRect.height >= 52
+      && switched.buttonOpacity === '0.6'
+      && switched.playCalls === 1,
+      `the new file panel must see the old playback owner, keep the notice visible and disable a second listen: ${JSON.stringify(switched)}`,
+    );
+    // A real click on the disabled control (forced past actionability) must not enqueue another playAudio.
+    await page.locator('[role="button"][aria-label="在 Paseo 内试听"]').click({ force: true });
+    await page.waitForTimeout(260);
+    const blocked = await page.evaluate(() => ({
+      playCalls: window.fixture.playCalls.length,
+      text: document.getElementById('root').textContent ?? '',
+      disabled: document.querySelector('[role="button"][aria-label="在 Paseo 内试听"]')?.getAttribute('aria-disabled') ?? null,
+    }));
+    assert.ok(blocked.playCalls === 1 && blocked.disabled === 'true' && blocked.text.includes('音频播放中'),
+      `a click while the previous host playback is still pending must never stack a queued listen: ${JSON.stringify(blocked)}`);
+    // Settle the original playAudio promise: ownership is released automatically even though the
+    // old operation was superseded by the file switch; no stale message leaks into song-b.
+    await page.evaluate(() => window.fixture.releaseHeldPlayback());
+    await page.waitForFunction(() => {
+      const text = document.getElementById('root').textContent ?? '';
+      const btn = document.querySelector('[role="button"][aria-label="在 Paseo 内试听"]');
+      return !text.includes('音频播放中') && !!btn && btn.getAttribute('aria-disabled') !== 'true';
+    });
+    const released = await page.evaluate(() => {
+      const btn = document.querySelector('[role="button"][aria-label="在 Paseo 内试听"]');
+      return {
+        text: document.getElementById('root').textContent ?? '',
+        buttonDisabled: btn?.getAttribute('aria-disabled') ?? null,
+        buttonOpacity: btn ? getComputedStyle(btn).opacity : null,
+        playCalls: window.fixture.playCalls.length,
+        noticeCount: [...document.querySelectorAll('span')].filter((n) => n.textContent.includes('音频播放中')).length,
+      };
+    });
+    assert.ok(
+      !released.text.includes('音频播放中') && released.noticeCount === 0
+      && released.buttonDisabled !== 'true' && released.buttonOpacity === '1'
+      && released.playCalls === 1 && released.text.includes('song-b.mp3')
+      && !released.text.includes('试听结束'),
+      `settling the old playAudio must release ownership and re-enable the new file without leaking an old completion message: ${JSON.stringify(released)}`,
+    );
+    // The re-enabled button is really clickable again and plays the NEW file.
+    await pressButton('在 Paseo 内试听');
+    await page.waitForFunction(() => window.fixture.playCalls.length === 2);
+    await page.waitForFunction(() => (document.getElementById('root').textContent ?? '').includes('音频播放中'));
+    await page.waitForFunction(() => {
+      const text = document.getElementById('root').textContent ?? '';
+      return text.includes('试听结束') && !text.includes('音频播放中');
+    });
+    const done = await page.evaluate(() => ({
+      playCalls: window.fixture.playCalls.length,
+      mimeTypes: window.fixture.playCalls.map((call) => call.mimeType),
+      text: document.getElementById('root').textContent ?? '',
+      disabled: document.querySelector('[role="button"][aria-label="在 Paseo 内试听"]')?.getAttribute('aria-disabled') ?? null,
+      noticeCount: [...document.querySelectorAll('span')].filter((n) => n.textContent.includes('音频播放中')).length,
+    }));
+    assert.ok(
+      done.playCalls === 2 && done.mimeTypes.join(',') === 'audio/mpeg,audio/mpeg'
+      && done.text.includes('song-b.mp3') && done.text.includes('试听结束')
+      && !done.text.includes('音频播放中') && done.noticeCount === 0 && done.disabled !== 'true',
+      `after the original playback settles, listening to the new file must work normally: ${JSON.stringify(done)}`,
+    );
   });
 
   await test('全程零页面错误', async () => {

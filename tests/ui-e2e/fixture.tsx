@@ -32,14 +32,16 @@ const pendingUrlHolds = new Map<string, number>();
 const urlWaiters = new Map<string, Array<{ callId: number; resolve: () => void }>>();
 
 function makeFile(init: { path: string; name: string; extension: string; size: number; mimeType: string; bytes?: Uint8Array }) {
+  const initialModifiedAt = "2026-12-20T00:00:00Z";
   const record: FileRecord = {
     ...init,
     bytes: init.bytes ?? (init.extension === "pdf" ? PDF_BYTES : AUDIO_BYTES),
-    modifiedAt: "2026-12-20T00:00:00Z",
+    modifiedAt: initialModifiedAt,
     deleted: false,
     urlCalls: 0,
     watchers: new Set(),
     revision: 0,
+    latest: { size: init.size, modifiedAt: initialModifiedAt, revision: 0 },
     currentUrl: null,
     releasedUrls: [],
     urlInFlight: 0,
@@ -64,6 +66,13 @@ function makeFile(init: { path: string; name: string; extension: string; size: n
       // name assigned — production WebPdfPreview discriminates with `instanceof`.
       if (record.deleted) throw new PluginFileDeletedError("The file was deleted on disk.");
       if (record.nextReadError) { const error = record.nextReadError; record.nextReadError = null; throw error; }
+      // R135 MFO-1: real FileHandle.readBytes() -> readContents() -> session.read(latest) ->
+      // adopt(t). The public read therefore adopts the newest disk snapshot, advancing the
+      // public stat (and giving url() a key that no longer matches the stale cache slot).
+      const snapshot = { ...record.latest };
+      record.size = snapshot.size;
+      record.modifiedAt = snapshot.modifiedAt;
+      record.revision = snapshot.revision;
       return record.bytes;
     },
     url: async () => {
@@ -84,13 +93,13 @@ function makeFile(init: { path: string; name: string; extension: string; size: n
       const slotMatchesClient = fixture.platform === "web"
         ? !!cachedUrl?.startsWith("blob:")
         : !!cachedUrl?.startsWith("file://");
-      if (record.currentUrl && record.currentUrl.key === revision && slotMatchesClient) {
+      if (record.currentUrl && record.currentUrl.key === record.revision && slotMatchesClient) {
         record.urlCallLog[record.urlCallLog.length - 1].cached = true;
         return record.currentUrl.url;
       }
-      // Snapshot the bytes/mime this host read is minting from: a slow B read stays B.
-      const bytes = record.bytes;
-      const mimeType = record.mimeType;
+      // R135 MFO-1: snapshot the disk bytes AND stat this host read is minting from at the
+      // start of the read: a slow B read stays B even after C has been saved and announced.
+      const snapshot = { bytes: record.bytes, mimeType: record.mimeType, ...record.latest };
       record.urlInFlight += 1;
       if (record.urlInFlight > record.maxUrlInFlight) record.maxUrlInFlight = record.urlInFlight;
       try {
@@ -104,20 +113,37 @@ function makeFile(init: { path: string; name: string; extension: string; size: n
             urlWaiters.set(record.path, waiters);
           });
         }
+        // Real FileHandle.readContents(): `await session.read(target)` then UNCONDITIONAL
+        // `adopt(t)`. adopt() replaces base and rolls the PUBLIC stat back to the snapshot
+        // this read started with — even when newer C already set it. This is the host
+        // revision-attribution defect the plugin controller must defend against.
+        record.size = snapshot.size;
+        record.modifiedAt = snapshot.modifiedAt;
+        record.revision = snapshot.revision;
+        // The fixture hot-switches Platform.OS; a native file:// slot cannot serve a web blob.
+        const snapshotSlot = record.currentUrl;
+        const snapshotSlotUsable = snapshotSlot && fixture.platform === "web"
+          ? snapshotSlot.url.startsWith("blob:")
+          : !!snapshotSlot?.url.startsWith("file://");
+        // createUrl(): `const n=s(t); if (this.currentUrl?.key===n) return this.currentUrl.url;`
+        if (snapshotSlot && snapshotSlot.key === snapshot.revision && snapshotSlotUsable) {
+          record.urlCallLog[record.urlCallLog.length - 1].cached = true;
+          return snapshotSlot.url;
+        }
         // Web Paseo serves blob: cache URLs (DocumentFrame renders them); native
         // clients serve file:// cache URLs (the iOS share sheet requires them).
         const url = fixture.platform !== "web"
           ? `file:///cache/${record.name}`
-          : URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeType }));
-        // Real FileHandle.createUrl(): after the await it unconditionally releases
-        // whichever URL currently occupies the single slot, then installs its own.
+          : URL.createObjectURL(new Blob([snapshot.bytes as BlobPart], { type: snapshot.mimeType }));
+        // Real FileHandle.createUrl(): after the await it unconditionally releases whichever
+        // URL currently occupies the single slot, then installs its own with key = s(t).
         const previous = record.currentUrl;
         if (previous) {
           previous.live = false;
           if (previous.url.startsWith("blob:")) URL.revokeObjectURL(previous.url);
           record.releasedUrls.push(previous.url);
         }
-        record.currentUrl = { key: revision, url, callId, live: true };
+        record.currentUrl = { key: snapshot.revision, url, callId, live: true };
         return url;
       } finally {
         record.urlInFlight -= 1;
@@ -153,7 +179,14 @@ const sandboxMismatchPdf = makeFile({ path: "/w/sandbox-mismatch.pdf", name: "sa
 const t1RacePdf = makeFile({ path: "/w/t1-race.pdf", name: "t1-race.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
 const t2ManualPdf = makeFile({ path: "/w/t2-manual.pdf", name: "t2-manual.pdf", extension: "pdf", size: 20 * 1024 * 1024 + 1, mimeType: "application/pdf" });
 const t3InflightPdf = makeFile({ path: "/w/t3-inflight.pdf", name: "t3-inflight.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
+// R135: MFO-1 gate-size rollback race, MFO-2 one-click retry (auto + manual, desktop + 390 mobile),
+// MFO-3 second audio file for cross-file in-flight playback ownership.
+const staleGatePdf = makeFile({ path: "/w/stale-gate.pdf", name: "stale-gate.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
+const retryAutoPdf = makeFile({ path: "/w/retry-auto.pdf", name: "retry-auto.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
+const retryManualPdf = makeFile({ path: "/w/retry-manual.pdf", name: "retry-manual.pdf", extension: "pdf", size: 20 * 1024 * 1024 + 1, mimeType: "application/pdf" });
+const retryMobilePdf = makeFile({ path: "/w/retry-mobile.pdf", name: "retry-mobile.pdf", extension: "pdf", size: 2048, mimeType: "application/pdf" });
 const song = makeFile({ path: "/w/song.mp3", name: "song.mp3", extension: "mp3", size: 1024, mimeType: "audio/mpeg" });
+const songB = makeFile({ path: "/w/song-b.mp3", name: "song-b.mp3", extension: "mp3", size: 1024, mimeType: "audio/mpeg" });
 
 fixture.currentPath = bigPdf.file.path;
 const fileHandles = new Map<string, any>([
@@ -174,14 +207,28 @@ const fileHandles = new Map<string, any>([
   [t1RacePdf.file.path, t1RacePdf.file],
   [t2ManualPdf.file.path, t2ManualPdf.file],
   [t3InflightPdf.file.path, t3InflightPdf.file],
+  [staleGatePdf.file.path, staleGatePdf.file],
+  [retryAutoPdf.file.path, retryAutoPdf.file],
+  [retryManualPdf.file.path, retryManualPdf.file],
+  [retryMobilePdf.file.path, retryMobilePdf.file],
   [song.file.path, song.file],
+  [songB.file.path, songB.file],
 ]);
 function fileByPath(path: string) { return fileHandles.get(path); }
 
 // ---- client capability doubles ----
+let heldPlayback: { promise: Promise<void>; resolve: () => void } | null = null;
 const playAudio = async (audio: { base64: string; mimeType: string }) => {
   fixture.playCalls.push(audio);
-  await new Promise((resolve) => setTimeout(resolve, fixture.playbackDelayMs));
+  // R135 MFO-3: an optional deterministic gate keeps the host's playAudio promise pending
+  // (the real host has no stop/cancel handle and keeps playing across panel retargets).
+  const held = heldPlayback;
+  if (held) {
+    await held.promise;
+    if (heldPlayback === held) heldPlayback = null;
+  } else {
+    await new Promise((resolve) => setTimeout(resolve, fixture.playbackDelayMs));
+  }
   if (fixture.nextPlaybackError) {
     const error = fixture.nextPlaybackError;
     fixture.nextPlaybackError = null;
@@ -199,13 +246,22 @@ fixture.setPaneWidth = (px: number | null) => { fixture.paneWidth = px; bump(); 
 /**
  * R108 / M4: an external write changes the host stat BEFORE the change is announced
  * (FileHandle.receive: this.stat = next -> setSnapshot -> notifyVersion -> emit).
- * `nextSize` updates the cached metadata first; omitting it keeps the old size.
+ * R135 MFO-1: `record.latest` is the newest disk snapshot; receive() copies it into the public
+ * stat before notifying watchers. `nextSize` updates the disk metadata first; omitting it keeps
+ * the latest disk size (never a rolled-back public stat).
  */
 fixture.emitChanged = (path: string, nextSize?: number) => {
   const record = fixture.files.get(path)!;
-  if (nextSize !== undefined) record.size = nextSize;
-  record.modifiedAt = new Date(Date.UTC(2026, 11, 25, 0, 0, record.revision + 1)).toISOString();
-  record.revision += 1;
+  const base = record.latest;
+  const next = {
+    size: nextSize !== undefined ? nextSize : base.size,
+    modifiedAt: new Date(Date.UTC(2026, 11, 25, 0, 0, base.revision + 1)).toISOString(),
+    revision: base.revision + 1,
+  };
+  record.latest = next;
+  record.size = next.size;
+  record.modifiedAt = next.modifiedAt;
+  record.revision = next.revision;
   for (const watcher of [...record.watchers]) watcher({ type: "changed" });
 };
 /** 224-B / MFO-04 + R108 / M4: replace bytes and/or live size, then announce a new revision. */
@@ -235,6 +291,26 @@ fixture.failNextRead = (path: string, message = "File unavailable.") => {
   fixture.files.get(path)!.nextReadError = new Error(message);
 };
 fixture.resetPlayCalls = () => { fixture.playCalls.length = 0; };
+/** R135 MFO-3: hold the next playAudio call until releaseHeldPlayback(); it never times out. */
+fixture.holdNextPlayback = () => {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  heldPlayback = { promise, resolve };
+};
+fixture.releaseHeldPlayback = () => {
+  const held = heldPlayback;
+  heldPlayback = null;
+  if (held) held.resolve();
+};
+/** R135 MFO-1: reset one fixture record to a fresh initial revision before a test scenario. */
+fixture.resetFile = (path: string, size: number) => {
+  const record = fixture.files.get(path)!;
+  record.deleted = false;
+  record.size = size;
+  record.modifiedAt = "2026-12-20T00:00:00Z";
+  record.revision = 0;
+  record.latest = { size, modifiedAt: record.modifiedAt, revision: 0 };
+};
 fixture.resetShareCalls = () => { fixture.shareCalls.length = 0; };
 fixture.resetUrlCalls = () => { fixture.fileUrlCalls.length = 0; fixture.useFileUrlHookCalls.length = 0; };
 fixture.holdNextUrl = (path: string) => { pendingUrlHolds.set(path, (pendingUrlHolds.get(path) ?? 0) + 1); };

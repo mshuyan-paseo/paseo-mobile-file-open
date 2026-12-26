@@ -379,14 +379,13 @@ test('a changed file clears a stale deletion notice and retires the frame', asyn
   assert.equal(audio.state().message, '试听结束');
 });
 
-test('a superseded audio operation settling never unlocks the new file audio lock', async () => {
-  const oldGate = deferred(), newGate = deferred();
-  const gates = [oldGate, newGate];
+test('R135 MFO-3: a superseded audio operation keeps host ownership so the new file cannot stack a listen until the old playback settles', async () => {
+  const oldGate = deferred();
   const played = [];
   let state = { ...EMPTY_PANEL_STATE };
   const view = { get current() { return state; }, set(patch) { state = { ...state, ...patch }; } };
   const operations = createPanelOperations(view, () => ({
-    playAudio: audio => { played.push(audio); return gates[played.length - 1].promise; },
+    playAudio: audio => { played.push(audio); return oldGate.promise; },
     share: async () => ({ action: 'sharedAction' }),
     dismissedAction: 'dismissedAction',
   }));
@@ -394,43 +393,48 @@ test('a superseded audio operation settling never unlocks the new file audio loc
   const fileB = { name: 'b.mp3', extension: 'mp3', size: 1024, readBytes: async () => new Uint8Array([2]) };
   const settle = () => new Promise(resolve => setImmediate(resolve));
 
-  // File A starts listening; its playAudio stays pending.
+  // File A starts listening; its host playAudio stays pending (no stop handle exists).
   const oldRun = operations.run('audio', fileA);
   await settle();
   assert.equal(state.busy.audio, true);
   assert.equal(played.length, 1);
 
-  // The panel is retargeted to file B, which starts its own pending listen.
+  // The panel is retargeted to file B: reset clears A's UI busy flag but not host ownership.
   operations.reset();
+  assertIdle(state);
   const newRun = operations.run('audio', fileB);
   await settle();
-  assert.equal(played.length, 2);
-  assert.equal(state.busy.audio, true);
+  assert.equal(played.length, 1, 'the new file must not enqueue a second host playback while A is still playing');
+  assertIdle(state);
+  assert.equal(state.error, '');
 
-  // The OLD operation settles while B is still playing: it must not clear B's lock.
+  // Sharing stays independent and recomputes busyState() without unlocking the audio owner.
+  await operations.run('share', { ...fileB, url: () => Promise.resolve('file:///b.mp3') });
+  assert.equal(played.length, 1, 'the old host playback still owns audio after an unrelated share');
+  assertIdle(state);
+
+  // A disk change on B recomputes state but still cannot unlock or override the global owner.
+  operations.handleChanged();
+  await operations.run('audio', fileB);
+  await settle();
+  assert.equal(played.length, 1, 'a changed new file remains blocked while the old host playback is unsettled');
+  assertIdle(state);
+
+  // Only the OLD playAudio Promise settling releases ownership. The superseded operation must
+  // not write its completion message into the panel now showing B.
   oldGate.resolve();
   await oldRun;
-  assert.equal(state.busy.audio, true, 'the superseded operation leaves the new audio lock alone');
-
-  // A share run recomputes busyState(); the audio lock must survive the recompute.
-  await operations.run('share', { ...fileB, url: () => Promise.resolve('file:///b.mp3') });
-  assert.equal(state.busy.audio, true, 'busy recomputation after a share keeps the audio lock');
-
-  // Preview and a second audio run stay blocked while B plays.
-  await operations.run('preview', { ...fileB, url: () => Promise.resolve('file:///b.pdf') });
-  assert.equal(state.previewUrl, null, 'preview stays blocked while the new audio plays');
-  await operations.run('audio', fileB);
-  assert.equal(played.length, 2, 'a second audio run is blocked while the new audio plays');
-
-  // handleChanged() also recomputes busyState(); the lock still survives.
-  operations.handleChanged();
-  assert.equal(state.busy.audio, true, 'a disk change keeps the new audio lock');
-
-  newGate.resolve();
   await newRun;
   assertIdle(state);
+  assert.equal(state.message, '');
+  assert.equal(state.error, '');
+  assert.equal(played.length, 1);
+
+  // Now the new file can be listened to normally.
+  await operations.run('audio', fileB);
+  assertIdle(state);
+  assert.equal(played.length, 2, 'after the old host playback settles the new file is accepted');
   assert.equal(state.message, '试听结束');
-  assert.equal(played.length, 2);
 });
 
 test('G3-MFO-03: audio limit is re-checked after readBytes() when cached file.size is stale or grew', async () => {
@@ -694,12 +698,13 @@ test('MFO-Z2-01 (218-A): a disk change arriving before React commits a just-fini
   const operations = createPanelOperations(view, () => ({ playAudio: null, share: null, dismissedAction: undefined }));
 
   const pending = operations.run('preview', file);
-  url.resolve('blob:old-preview');
+  // R135 MFO-4: previewLocalFile now validates blob URL grammar; use a well-formed same-scheme blob.
+  url.resolve('blob:https://paseo.example/old-preview');
   await pending;
   // The operation queue finished (activeOps no longer has preview) and its patches are still
   // uncommitted: committed state is untouched, old view.current.previewUrl is still null.
   assert.equal(committed.previewUrl, null);
-  assert.ok(queuedPatches.some((patch) => patch.previewUrl === 'blob:old-preview'), 'the URL patch is queued but not yet rendered');
+  assert.ok(queuedPatches.some((patch) => patch.previewUrl === 'blob:https://paseo.example/old-preview'), 'the URL patch is queued but not yet rendered');
 
   // Same-batch file.watch changed event: must see the synchronously recorded preview and retire it.
   operations.handleChanged();
@@ -715,10 +720,10 @@ test('MFO-Z2-01 (218-A): a disk change arriving before React commits a just-fini
   for (const patch of queuedPatches.splice(0)) committed = { ...committed, ...patch };
   const fresh = deferred();
   const reopened = operations.run('preview', { ...file, url: () => fresh.promise });
-  fresh.resolve('blob:new-preview');
+  fresh.resolve('blob:https://paseo.example/new-preview');
   await reopened;
   for (const patch of queuedPatches.splice(0)) committed = { ...committed, ...patch };
-  assert.equal(committed.previewUrl, 'blob:new-preview');
+  assert.equal(committed.previewUrl, 'blob:https://paseo.example/new-preview');
   assertIdle(committed);
 });
 
@@ -728,8 +733,136 @@ test('MFO-Z2-01 (218-A): a disk change that races an in-flight preview before it
   // While previewLocalFile(file) is still pending, a save lands: preview is retired.
   operations.handleChanged();
   assertIdle(state());
-  url.resolve('blob:late-after-save');
+  url.resolve('blob:https://paseo.example/late-after-save');
   await pending;
   assert.equal(state().previewUrl, null, 'the late URL of a retired preview is dropped');
   assertIdle(state());
+});
+
+test('R135 MFO-3: reset and remount keep in-flight audio ownership, block a second listen, and release on resolve', async () => {
+  const gate = deferred();
+  let played = 0;
+  const first = setup({ playAudio: async () => { played += 1; return gate.promise; } });
+  const oldRun = first.operations.run('audio', first.file);
+  first.bytes.resolve(new Uint8Array([1, 2, 3]));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(played, 1, 'the first file handed its bytes to the host playAudio');
+  assert.equal(first.state().busy.audio, true, 'the current panel shows busy while playAudio is pending');
+  const mod = await import('../client/panel-operations.ts');
+  assert.equal(typeof mod.getAudioPlaybackSnapshot, 'function', 'module-level ownership snapshot is exported');
+  assert.equal(typeof mod.subscribeAudioPlayback, 'function', 'module-level ownership subscription is exported');
+  const active = mod.getAudioPlaybackSnapshot();
+  assert.equal(active.active, true);
+  assert.equal(active.count, 1);
+  assert.deepEqual([...active.fileNames], ['a.mp3']);
+  assert.equal(active.pending.length, 1);
+  assert.equal(typeof active.pending[0].then, 'function', 'the unsettled host playAudio promise is retained');
+  const notifications = [];
+  const unsubscribe = mod.subscribeAudioPlayback(() => notifications.push(mod.getAudioPlaybackSnapshot().count));
+
+  // File switch / panel remount: reset only forgets which panel owns the pending work, never the
+  // host playback that is still running (createPlayAudio has no stop handle).
+  first.operations.reset();
+  assert.deepEqual(first.state(), { ...EMPTY_PANEL_STATE, busy: { ...EMPTY_PANEL_STATE.busy } }, 'the old panel UI resets to idle');
+  assert.equal(first.state().busy.audio, false);
+  assert.equal(mod.getAudioPlaybackSnapshot().active, true, 'reset does not clear the in-flight playback owner');
+  assert.equal(mod.getAudioPlaybackSnapshot().count, 1);
+  assert.deepEqual([...mod.getAudioPlaybackSnapshot().fileNames], ['a.mp3']);
+
+  // A brand-new panel (new operations instance) showing a new audio file subscribes to the same
+  // module-level ownership: its listen action is refused before readBytes/playAudio.
+  let state2 = { ...EMPTY_PANEL_STATE };
+  const operations2 = createPanelOperations(
+    { get current() { return state2; }, set(patch) { state2 = { ...state2, ...patch }; } },
+    () => ({ playAudio: async () => { played += 1; return gate.promise; }, share: null, dismissedAction: undefined }),
+  );
+  const fileB = { name: 'b.mp3', extension: 'mp3', size: 1024, readBytes: async () => new Uint8Array([9]) };
+  await operations2.run('audio', fileB);
+  assert.equal(played, 1, 'a second listen on the new file must not reach playAudio while the old one is unsettled');
+  assertIdle(state2);
+  assert.equal(state2.error, '');
+  assert.equal(state2.message, '');
+  // Even the reset panel cannot start a duplicate listen on its old/current file.
+  await first.operations.run('audio', fileB);
+  assert.equal(played, 1, 'the current panel is blocked by the same module-level owner');
+
+  // The original host promise settles: the superseded operation releases ownership automatically
+  // without writing a stale message/error into the reset panel, and the new file becomes clickable.
+  gate.resolve();
+  await oldRun;
+  assert.equal(played, 1);
+  assert.equal(mod.getAudioPlaybackSnapshot().active, false);
+  assert.equal(mod.getAudioPlaybackSnapshot().count, 0);
+  assert.deepEqual([...mod.getAudioPlaybackSnapshot().fileNames], []);
+  assert.equal(mod.getAudioPlaybackSnapshot().pending.length, 0);
+  assert.ok(notifications.length >= 1 && notifications[notifications.length - 1] === 0, 'subscribers are notified when ownership is released');
+  assert.equal(first.state().busy.audio, false);
+  assert.equal(first.state().message, '', 'the superseded run never writes its old completion message into the reset panel');
+  assert.equal(first.state().error, '');
+  await operations2.run('audio', fileB);
+  assert.equal(played, 2, 'after settlement the new file can really be played');
+  assert.equal(state2.message, '试听结束');
+  assert.equal(state2.error, '');
+  assertIdle(state2);
+  assert.equal(mod.getAudioPlaybackSnapshot().active, false);
+  unsubscribe();
+});
+
+test('R135 MFO-3: invalidate/unmount and a rejecting playAudio keep then release ownership without leaking the old error', async () => {
+  const gate = deferred();
+  let played = 0;
+  let state = { ...EMPTY_PANEL_STATE };
+  const operations = createPanelOperations(
+    { get current() { return state; }, set(patch) { state = { ...state, ...patch }; } },
+    () => ({ playAudio: async () => { played += 1; return gate.promise; }, share: null, dismissedAction: undefined }),
+  );
+  const fileA = { name: 'old-voice.mp3', extension: 'mp3', size: 1024, readBytes: async () => new Uint8Array([1]) };
+  const oldRun = operations.run('audio', fileA);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(played, 1);
+  const mod = await import('../client/panel-operations.ts');
+  if (typeof mod.getAudioPlaybackSnapshot !== 'function') {
+    assert.fail('MFO-3 module-level audio ownership API is missing');
+  }
+  assert.equal(mod.getAudioPlaybackSnapshot().active, true);
+  assert.deepEqual([...mod.getAudioPlaybackSnapshot().fileNames], ['old-voice.mp3']);
+
+  // Unmount: invalidate() supersedes this panel's serials but cannot stop host playback.
+  operations.invalidate();
+  assert.equal(state.busy.audio, true, 'invalidate leaves the unmounted panel state untouched (its pending busy flag is not silently cleared)');
+  assert.equal(mod.getAudioPlaybackSnapshot().active, true, 'invalidate keeps the in-flight playback owner');
+  assert.equal(mod.getAudioPlaybackSnapshot().count, 1);
+
+  // Another mounted panel (new operations instance) still sees the owner and cannot stack a listen.
+  let state2 = { ...EMPTY_PANEL_STATE };
+  const operations2 = createPanelOperations(
+    { get current() { return state2; }, set(patch) { state2 = { ...state2, ...patch }; } },
+    () => ({ playAudio: async () => { played += 1; return gate.promise; }, share: null, dismissedAction: undefined }),
+  );
+  const fileB = { name: 'new-voice.mp3', extension: 'mp3', size: 1024, readBytes: async () => new Uint8Array([2]) };
+  await operations2.run('audio', fileB);
+  assert.equal(played, 1);
+  assertIdle(state2);
+
+  // The host rejects the old playback (e.g. decoder error): release happens in finally, and the
+  // unmounted/invalidated panel receives neither error nor message.
+  gate.reject(new Error('Playback stopped'));
+  await oldRun;
+  assert.equal(mod.getAudioPlaybackSnapshot().active, false);
+  assert.equal(mod.getAudioPlaybackSnapshot().count, 0);
+  assert.equal(state.busy.audio, true, 'the invalidated panel state is untouched');
+  assert.equal(state.error, '', 'no stale error leaks into the invalidated panel');
+  assert.equal(state.message, '', 'no stale completion message leaks into the invalidated panel');
+  assert.equal(state.deleted, false);
+  assert.equal(state2.error, '');
+  assert.equal(state2.message, '');
+
+  // Ownership is released even after rejection: a new listen is now allowed and its own error is
+  // reported only to the active panel through the normal playback error mapping.
+  await operations2.run('audio', fileB);
+  assert.equal(played, 2, 'a listen is accepted again after the previous promise rejected');
+  assert.equal(state2.error, '播放已停止。');
+  assertIdle(state2);
+  assert.equal(mod.getAudioPlaybackSnapshot().active, false, 'a rejected new playback also releases ownership');
+  assert.equal(mod.getAudioPlaybackSnapshot().count, 0);
 });

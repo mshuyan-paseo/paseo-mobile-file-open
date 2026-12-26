@@ -20,6 +20,78 @@ export type PanelState = {
 };
 const OPERATIONS: readonly Operation[] = ['share', 'audio', 'preview'];
 export const FILE_DELETED_MESSAGE = '文件已被删除或移动。';
+
+/**
+ * R135 MFO-3: module-level ownership of in-flight host audio playback.
+ *
+ * The host `createPlayAudio` API has no stop/cancel handle and its playback is bound to the
+ * installation lifetime, not to this file panel's mount. A file switch / unmount therefore
+ * cannot stop audio that is already playing in the host; clearing only the panel's own busy
+ * flag would forget that playback and let the next file enqueue another one on top of it.
+ * These owners deliberately survive `reset()`, `invalidate()`, `handleDeleted()` and even a
+ * brand-new panel/operations instance. Ownership starts immediately before `playAudio` is
+ * invoked and is released in a `finally` when that exact Promise settles (resolve or reject).
+ */
+export type AudioPlaybackSnapshot = {
+  readonly active: boolean;
+  readonly count: number;
+  /** Names of the files whose host playback has not settled yet. */
+  readonly fileNames: readonly string[];
+  /** The actual unsettled host `playAudio` promises. */
+  readonly pending: readonly Promise<void>[];
+};
+
+type AudioPlaybackOwner = { token: number; fileName: string; pending: Promise<void> };
+const EMPTY_AUDIO_PLAYBACK: AudioPlaybackSnapshot = Object.freeze({
+  active: false,
+  count: 0,
+  fileNames: Object.freeze([]) as readonly string[],
+  pending: Object.freeze([]) as readonly Promise<void>[],
+});
+const audioPlaybackOwners = new Map<number, AudioPlaybackOwner>();
+const audioPlaybackListeners = new Set<() => void>();
+let nextAudioPlaybackToken = 0;
+let audioPlaybackSnapshot: AudioPlaybackSnapshot = EMPTY_AUDIO_PLAYBACK;
+
+function refreshAudioPlaybackSnapshot(): void {
+  const owners = [...audioPlaybackOwners.values()];
+  audioPlaybackSnapshot = owners.length === 0
+    ? EMPTY_AUDIO_PLAYBACK
+    : {
+        active: true,
+        count: owners.length,
+        fileNames: owners.map((owner) => owner.fileName),
+        pending: owners.map((owner) => owner.pending),
+      };
+  for (const listener of [...audioPlaybackListeners]) listener();
+}
+
+/** Stable snapshot for `useSyncExternalStore`: the same object until ownership changes. */
+export function getAudioPlaybackSnapshot(): AudioPlaybackSnapshot {
+  return audioPlaybackSnapshot;
+}
+
+/** Subscribe to cross-panel playback ownership changes. */
+export function subscribeAudioPlayback(listener: () => void): () => void {
+  audioPlaybackListeners.add(listener);
+  return () => { audioPlaybackListeners.delete(listener); };
+}
+
+/** Whether any host playback started by this plugin runtime is still unsettled. */
+export function hasActiveAudioPlayback(): boolean {
+  return audioPlaybackOwners.size > 0;
+}
+
+function acquireAudioPlayback(fileName: string, pending: Promise<void>): number {
+  const token = ++nextAudioPlaybackToken;
+  audioPlaybackOwners.set(token, { token, fileName, pending });
+  refreshAudioPlaybackSnapshot();
+  return token;
+}
+
+function releaseAudioPlayback(token: number): void {
+  if (audioPlaybackOwners.delete(token)) refreshAudioPlaybackSnapshot();
+}
 /**
  * What the operations need from the client. Nothing here may describe the file on show: the
  * operations outlive every render of the panel, which the host can retarget to another file.
@@ -144,6 +216,9 @@ export function createPanelOperations(
 
   function blocked(kind: Operation): boolean {
     if (activeOps.has(kind)) return true;
+    // R135 MFO-3: a listen from any panel is refused while a previously started host playback
+    // is still unsettled; share stays independent (and preview also keeps its existing rules).
+    if (kind === 'audio' && audioPlaybackOwners.size > 0) return true;
     // Audio and preview both replace the panel body; share is a modal sheet and
     // stays independent so a listen never locks “使用其他应用打开”.
     return kind !== 'share' && (activeOps.has('audio') || activeOps.has('preview'));
@@ -169,7 +244,8 @@ export function createPanelOperations(
         // The MIME type follows the file being played, not the one the panel showed when its
         // operations were created.
         const mime = audioMime(file.extension);
-        if (!mime || !current.playAudio) throw new Error('此格式或当前客户端不支持应用内试听，请使用其他应用打开。');
+        const playAudio = current.playAudio;
+        if (!mime || !playAudio) throw new Error('此格式或当前客户端不支持应用内试听，请使用其他应用打开。');
         if (!Number.isFinite(file.size) || file.size < 0) {
           throw new Error('无法确认音频文件大小，已拒绝应用内试听，请使用“其他应用打开”试听。');
         }
@@ -182,7 +258,21 @@ export function createPanelOperations(
         if (bytes.byteLength > AUDIO_PREVIEW_LIMIT_BYTES) {
           throw new Error(`音频 ${formatFileSize(bytes.byteLength)}，超过 ${formatFileSize(AUDIO_PREVIEW_LIMIT_BYTES)} 的应用内试听上限，请使用“其他应用打开”试听。`);
         }
-        await current.playAudio({ base64: toBase64(bytes), mimeType: mime });
+        // R135 MFO-3: register ownership before invoking the host. Even if this operation is
+        // superseded by reset/invalidate/handleDeleted while the host is playing, the Promise
+        // stays owned and is released exactly when it settles (success or rejection).
+        let playback: Promise<void>;
+        try {
+          playback = Promise.resolve(playAudio({ base64: toBase64(bytes), mimeType: mime }));
+        } catch (error) {
+          throw error;
+        }
+        const playbackToken = acquireAudioPlayback(file.name, playback);
+        try {
+          await playback;
+        } finally {
+          releaseAudioPlayback(playbackToken);
+        }
         if (active()) write({ message: '试听结束' });
       }
     } catch (error) {
