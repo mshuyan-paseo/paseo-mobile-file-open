@@ -82,6 +82,8 @@ export type FileRecord = {
   nextReadError: Error | null;
   /** R135-REV-01: number of public readBytes() calls (each is one full-file host transfer). */
   readBytesCalls: number;
+  /** R135-R3: actual whole-file bytes transferred by public readBytes() calls. */
+  bytesTransferred: number;
 };
 
 export const fixture = {

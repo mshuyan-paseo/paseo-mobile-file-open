@@ -30,6 +30,11 @@ const AUDIO_BYTES = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4, 0x57, 0x
 // completes first — reproducing FileHandle.createUrl()'s single-slot, out-of-order release.
 const pendingUrlHolds = new Map<string, number>();
 const urlWaiters = new Map<string, Array<{ callId: number; resolve: () => void }>>();
+// R135-R3: real FileHandle.createUrl() adopts its snapshot as soon as readContents() returns,
+// then awaits the asynchronous Blob mint before installing currentUrl. These one-shot holds keep
+// that post-adopt mint window open for the r3 over-limit remount regression.
+const pendingMintHolds = new Map<string, number>();
+const mintWaiters = new Map<string, Array<{ callId: number; resolve: () => void }>>();
 
 function makeFile(init: { path: string; name: string; extension: string; size: number; mimeType: string; bytes?: Uint8Array }) {
   const initialModifiedAt = "2026-12-20T00:00:00Z";
@@ -49,6 +54,7 @@ function makeFile(init: { path: string; name: string; extension: string; size: n
     urlCallLog: [],
     nextReadError: null,
     readBytesCalls: 0,
+    bytesTransferred: 0,
   };
   fixture.files.set(record.path, record);
   const file = {
@@ -68,6 +74,7 @@ function makeFile(init: { path: string; name: string; extension: string; size: n
       if (record.deleted) throw new PluginFileDeletedError("The file was deleted on disk.");
       if (record.nextReadError) { const error = record.nextReadError; record.nextReadError = null; throw error; }
       record.readBytesCalls += 1;
+      record.bytesTransferred += record.bytes.byteLength;
       // R135 MFO-1: real FileHandle.readBytes() -> readContents() -> session.read(latest) ->
       // adopt(t). The public read therefore adopts the newest disk snapshot, advancing the
       // public stat (and giving url() a key that no longer matches the stale cache slot).
@@ -132,6 +139,18 @@ function makeFile(init: { path: string; name: string; extension: string; size: n
           record.urlCallLog[record.urlCallLog.length - 1].cached = true;
           return snapshotSlot.url;
         }
+        // R135-R3: adopt() already rolled the public stat to this snapshot; hold the async Blob
+        // mint (and therefore the url() promise / controller lease) before installing the slot.
+        const mintHolds = pendingMintHolds.get(record.path) ?? 0;
+        if (mintHolds > 0) {
+          if (mintHolds === 1) pendingMintHolds.delete(record.path);
+          else pendingMintHolds.set(record.path, mintHolds - 1);
+          await new Promise<void>((resolve) => {
+            const waiters = mintWaiters.get(record.path) ?? [];
+            waiters.push({ callId, resolve });
+            mintWaiters.set(record.path, waiters);
+          });
+        }
         // Web Paseo serves blob: cache URLs (DocumentFrame renders them); native
         // clients serve file:// cache URLs (the iOS share sheet requires them).
         const url = fixture.platform !== "web"
@@ -191,6 +210,11 @@ const retryMobilePdf = makeFile({ path: "/w/retry-mobile.pdf", name: "retry-mobi
 const bigStalePdf = makeFile({ path: "/w/r2-big-stale.pdf", name: "r2-big-stale.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
 const remountRacePdf = makeFile({ path: "/w/r2-remount.pdf", name: "r2-remount.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
 const otherPdf = makeFile({ path: "/w/r2-other.pdf", name: "r2-other.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
+// R135 r3: REV-02 concurrency-lease boundaries — stopped slow B settles first (different / same
+// metadata C), and remount inside the post-adopt Blob mint window while disk latest C is 32 MiB.
+const r3StoppedDiffPdf = makeFile({ path: "/w/r3-stopped-diff.pdf", name: "r3-stopped-diff.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
+const r3StoppedSamePdf = makeFile({ path: "/w/r3-stopped-same.pdf", name: "r3-stopped-same.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
+const r3MintOverPdf = makeFile({ path: "/w/r3-mint-over.pdf", name: "r3-mint-over.pdf", extension: "pdf", size: 1024, mimeType: "application/pdf" });
 const song = makeFile({ path: "/w/song.mp3", name: "song.mp3", extension: "mp3", size: 1024, mimeType: "audio/mpeg" });
 const songB = makeFile({ path: "/w/song-b.mp3", name: "song-b.mp3", extension: "mp3", size: 1024, mimeType: "audio/mpeg" });
 
@@ -220,6 +244,9 @@ const fileHandles = new Map<string, any>([
   [bigStalePdf.file.path, bigStalePdf.file],
   [remountRacePdf.file.path, remountRacePdf.file],
   [otherPdf.file.path, otherPdf.file],
+  [r3StoppedDiffPdf.file.path, r3StoppedDiffPdf.file],
+  [r3StoppedSamePdf.file.path, r3StoppedSamePdf.file],
+  [r3MintOverPdf.file.path, r3MintOverPdf.file],
   [song.file.path, song.file],
   [songB.file.path, songB.file],
 ]);
@@ -262,12 +289,14 @@ fixture.setPaneWidth = (px: number | null) => { fixture.paneWidth = px; bump(); 
  * stat before notifying watchers. `nextSize` updates the disk metadata first; omitting it keeps
  * the latest disk size (never a rolled-back public stat).
  */
-fixture.emitChanged = (path: string, nextSize?: number) => {
+fixture.emitChanged = (path: string, nextSize?: number, options?: { sameModifiedAt?: boolean }) => {
   const record = fixture.files.get(path)!;
   const base = record.latest;
   const next = {
     size: nextSize !== undefined ? nextSize : base.size,
-    modifiedAt: new Date(Date.UTC(2026, 11, 25, 0, 0, base.revision + 1)).toISOString(),
+    modifiedAt: options?.sameModifiedAt
+      ? record.modifiedAt
+      : new Date(Date.UTC(2026, 11, 25, 0, 0, base.revision + 1)).toISOString(),
     revision: base.revision + 1,
   };
   record.latest = next;
@@ -277,10 +306,10 @@ fixture.emitChanged = (path: string, nextSize?: number) => {
   for (const watcher of [...record.watchers]) watcher({ type: "changed" });
 };
 /** 224-B / MFO-04 + R108 / M4: replace bytes and/or live size, then announce a new revision. */
-fixture.changeFile = (path: string, newBytes?: Uint8Array, nextSize?: number) => {
+fixture.changeFile = (path: string, newBytes?: Uint8Array, nextSize?: number, options?: { sameModifiedAt?: boolean }) => {
   const record = fixture.files.get(path)!;
   if (newBytes) record.bytes = newBytes;
-  fixture.emitChanged(path, nextSize);
+  fixture.emitChanged(path, nextSize, options);
 };
 fixture.deleteFile = (path: string) => {
   const record = fixture.files.get(path)!;
@@ -323,10 +352,20 @@ fixture.resetFile = (path: string, size: number) => {
   record.revision = 0;
   record.latest = { size, modifiedAt: record.modifiedAt, revision: 0 };
   record.readBytesCalls = 0;
+  record.bytesTransferred = 0;
 };
 fixture.resetShareCalls = () => { fixture.shareCalls.length = 0; };
 fixture.resetUrlCalls = () => { fixture.fileUrlCalls.length = 0; fixture.useFileUrlHookCalls.length = 0; };
 fixture.holdNextUrl = (path: string) => { pendingUrlHolds.set(path, (pendingUrlHolds.get(path) ?? 0) + 1); };
+/** R135-R3: hold the next NON-cached url() after its adopt() snapshot rollback, before its Blob mint installs currentUrl. */
+fixture.holdNextMint = (path: string) => { pendingMintHolds.set(path, (pendingMintHolds.get(path) ?? 0) + 1); };
+fixture.mintHeldCount = (path: string) => (mintWaiters.get(path)?.length ?? 0);
+fixture.releaseHeldMint = (path: string) => {
+  pendingMintHolds.delete(path);
+  const waiters = mintWaiters.get(path) ?? [];
+  mintWaiters.delete(path);
+  for (const waiter of waiters) waiter.resolve();
+};
 fixture.releaseHeldUrl = (path: string) => {
   pendingUrlHolds.delete(path);
   const waiters = urlWaiters.get(path) ?? [];

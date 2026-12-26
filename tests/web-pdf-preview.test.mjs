@@ -59,6 +59,16 @@ function createHostFile(initialSize, initialBytes) {
   const pending = [];
   let nextUrlError = null;
   let readBytesCalls = 0;
+  /** R135-R3: actual whole-file bytes transferred by public readBytes() calls. */
+  let bytesTransferred = 0;
+  /**
+   * R135-R3: real FileHandle.createUrl() calls adopt(t) as soon as readContents() returns,
+   * then awaits the asynchronous Blob mint before installing `currentUrl`. These controls hold
+   * that post-adopt mint window open: public stat already rolled back to the snapshot, while
+   * the url() promise and its FileHandle lease are still pending.
+   */
+  let pendingMintHolds = 0;
+  const mintWaiters = [];
   const snapshotOfLatest = () => ({ size: latest.size, modifiedAt: latest.modifiedAt, revision: latest.revision });
   const keyOf = (snapshot) => snapshot.revision ?? `${snapshot.size}:${snapshot.modifiedAt}`;
   /** Real FileHandle.adopt(t): always replaces base, and rolls the public stat back/forward when keys differ. */
@@ -103,32 +113,51 @@ function createHostFile(initialSize, initialBytes) {
       const snapshot = snapshotOfLatest();
       activeInFlight += 1;
       maxInFlight = Math.max(maxInFlight, activeInFlight);
-      // Modelled FileHandle.createUrl(): after awaiting the transfer/cache mint it adopts its
-      // own (possibly older) snapshot, installs its URL slot and unconditionally releases
-      // whatever is current (no ownership check).
-      const commit = () => {
-        adopt(snapshot);
+      // Modelled FileHandle.createUrl(): readContents() adopts its own (possibly older) snapshot
+      // immediately after the transfer returns; the Blob mint / currentUrl slot installation may
+      // still be pending asynchronously. Installing a slot unconditionally releases whatever is
+      // current (no ownership check).
+      const finishAfterAdopt = (resolveUrl) => {
         const n = keyOf(snapshot);
         // createUrl() reuses a slot whose key already equals the snapshot it just read.
         if (currentUrl && currentUrl.key === n) {
           invocation.cached = true;
           invocation.url = currentUrl.url;
           invocation.settled = true;
-          return currentUrl.url;
+          activeInFlight -= 1;
+          resolveUrl(currentUrl.url);
+          return;
         }
-        const previous = currentUrl;
-        if (previous) {
-          previous.live = false;
-          revokedUrls.push(previous.url);
+        const installSlot = () => {
+          const previous = currentUrl;
+          if (previous) {
+            previous.live = false;
+            revokedUrls.push(previous.url);
+          }
+          currentUrl = { key: n, url: invocation.url, callId: id, live: true };
+          return invocation.url;
+        };
+        if (pendingMintHolds > 0) {
+          pendingMintHolds -= 1;
+          mintWaiters.push({
+            invocation,
+            finalize: () => {
+              const url = installSlot();
+              invocation.settled = true;
+              activeInFlight -= 1;
+              resolveUrl(url);
+            },
+          });
+          return;
         }
-        currentUrl = { key: n, url: invocation.url, callId: id, live: true };
-        return invocation.url;
+        const url = installSlot();
+        invocation.settled = true;
+        activeInFlight -= 1;
+        resolveUrl(url);
       };
       if (!hold) {
-        const url = commit();
-        activeInFlight -= 1;
-        invocation.settled = true;
-        return Promise.resolve(url);
+        adopt(snapshot);
+        return new Promise((resolve) => { finishAfterAdopt(resolve); });
       }
       return new Promise((resolve, reject) => {
         const waiter = {
@@ -137,11 +166,9 @@ function createHostFile(initialSize, initialBytes) {
           snapshot,
           resolve: () => {
             if (invocation.settled) return;
-            invocation.settled = true;
-            const url = commit();
-            activeInFlight -= 1;
             pending.splice(pending.indexOf(waiter), 1);
-            resolve(url);
+            adopt(snapshot);
+            finishAfterAdopt(resolve);
           },
           reject: (error) => {
             if (invocation.settled) return;
@@ -162,7 +189,9 @@ function createHostFile(initialSize, initialBytes) {
       // readContents() -> await session.read(target) -> adopt(t) -> t.bytes. A public re-read
       // always observes the LATEST disk snapshot, and adopt() advances the public stat to it.
       adopt(snapshotOfLatest());
-      return new Uint8Array(latestBytes);
+      const copy = new Uint8Array(latestBytes);
+      bytesTransferred += copy.byteLength;
+      return copy;
     },
     async writeText() {},
     async writeBytes() {},
@@ -182,8 +211,14 @@ function createHostFile(initialSize, initialBytes) {
     isLive(url) { return !!url && currentUrl?.url === url && currentUrl.live === true && !revokedUrls.includes(url); },
     watcherCount: () => watchers.size,
     setHold(value) { hold = value; },
+    holdNextMint() { pendingMintHolds += 1; },
+    get mintHeldCount() { return mintWaiters.length; },
+    releaseHeldMint() {
+      for (const waiter of mintWaiters.splice(0)) waiter.finalize();
+    },
     failNextUrl(error = new Error('Transport not connected')) { nextUrlError = error; },
     get readBytesCalls() { return readBytesCalls; },
+    get bytesTransferred() { return bytesTransferred; },
     /**
      * External write: FileHandle.receive updates this.stat before emit({type:"changed"}).
      * Optional bytes and `sameModifiedAt` model saves whose content changed while the public
@@ -342,19 +377,21 @@ test('R135 MFO-1 T1: faithful adopt rollback B→C stays single-flight, never pu
     knownSize: knownSizeOf(controller, host),
   };
   // RED on 85a72f2b: the old controller publishes {status:'ready', url:'blob:call-2'} — the rolled-back B.
+  // R135 r3: the abandoned B URL raises the shared stale marker, so the automatic trailing refresh
+  // does ZERO further host I/O (no cached url() call, no readBytes()): it fails closed immediately.
   assert.ok(
     host.maxInFlight === 1
     && stale.status === 'error'
     && stale.manual === false
     && stale.url === undefined
-    && host.calls.length === 3
-    && JSON.stringify(host.calls.map((call) => call.revision)) === JSON.stringify([0, 1, 1])
-    && host.calls[2].cached === true
+    && host.calls.length === 2
+    && JSON.stringify(host.calls.map((call) => call.revision)) === JSON.stringify([0, 1])
+    && host.calls.every((call) => call.cached === false)
     && host.stat.size === 2048 && host.stat.revision === 1
     && knownSizeOf(controller, host) === 3072
     && host.revokedUrls.includes('blob:call-1')
     && host.currentUrl === 'blob:call-2',
-    `T1 requires maxInFlight=1, one cached trailing read that is refused, a fail-closed error and the observed latest size 3072: ${JSON.stringify(staleResult)}`,
+    `T1 requires maxInFlight=1, zero automatic trailing host I/O on the untrusted rolled-back cache, a fail-closed error and the observed latest size 3072: ${JSON.stringify(staleResult)}`,
   );
   assert.match(String(stale.error?.message), /文件已更新/, 'the stale-cache error explains that the file changed');
   assert.match(String(stale.error?.message), /重试/, 'the stale-cache error is recoverable via retry');
@@ -384,13 +421,13 @@ test('R135 MFO-1 T1: faithful adopt rollback B→C stays single-flight, never pu
     && final.url !== 'blob:call-2' && final.url !== host.currentUrl
     && host.stat.size === 3072 && host.stat.revision === 2
     && host.readBytesCalls === 1
-    && host.calls.length === 3
+    && host.calls.length === 2
     && host.currentUrl === 'blob:call-2'
     && JSON.stringify(host.revokedUrls) === JSON.stringify(['blob:call-1']),
     `retry must consume ONE public readBytes as a local Blob URL showing latest C, never calling url() again: ${JSON.stringify(result)}`,
   );
-  assert.deepEqual(host.calls.map((call) => call.revision), [0, 1, 1], 'no fourth host url() call: retry used readBytes only');
-  assert.deepEqual(host.calls.map((call) => call.cached), [false, false, true]);
+  assert.deepEqual(host.calls.map((call) => call.revision), [0, 1], 'no trailing/cached host url() call at all: retry used readBytes only');
+  assert.deepEqual(host.calls.map((call) => call.cached), [false, false]);
   assert.equal(knownSizeOf(controller, host), 3072);
   controller.stop();
 });
@@ -415,16 +452,16 @@ test('R135 MFO-1: coalesced saves during one in-flight read fail closed on the c
   // RED on 85a72f2b: old controller publishes blob:call-2 (the rolled-back B) as ready.
   assert.ok(host.maxInFlight === 1 && stale.status === 'error' && stale.manual === false && stale.url === undefined,
     `coalescing must fail closed instead of publishing the cached B URL: ${JSON.stringify(staleResult)}`);
-  assert.deepEqual(host.calls.map((call) => call.revision), [0, 1, 1], 'only one trailing call is allowed and the real host answers it from its rolled-back cache');
-  assert.deepEqual(host.calls.map((call) => call.cached), [false, false, true]);
+  assert.deepEqual(host.calls.map((call) => call.revision), [0, 1], 'R135 r3: no automatic trailing call is made against the untrusted rolled-back cache');
+  assert.deepEqual(host.calls.map((call) => call.cached), [false, false]);
   assert.equal(knownSizeOf(controller, host), 4096, 'the newest observed revision D is 4096 bytes even though the host stat rolled back to B');
   controller.retry();
   await flush();
   const final = controller.getSnapshot();
   const result = { maxInFlight: host.maxInFlight, callRevisions: host.calls.map((call) => call.revision), cached: host.calls.map((call) => call.cached), final, currentUrl: host.currentUrl, readBytesCalls: host.readBytesCalls, revokedUrls: host.revokedUrls };
-  assert.ok(host.maxInFlight === 1 && final.status === 'ready' && final.url.startsWith('blob:') && final.url !== host.currentUrl && JSON.stringify(host.calls.map((call) => call.revision)) === JSON.stringify([0, 1, 1]),
-    `retry after coalescing requires maxInFlight=1, host url calls [0,1,1] and a fresh local latest D Blob URL from one readBytes: ${JSON.stringify(result)}`);
-  assert.equal(host.calls.length, 3, 'the successful retry used ONE public readBytes() and no additional host url()');
+  assert.ok(host.maxInFlight === 1 && final.status === 'ready' && final.url.startsWith('blob:') && final.url !== host.currentUrl && JSON.stringify(host.calls.map((call) => call.revision)) === JSON.stringify([0, 1]),
+    `retry after coalescing requires maxInFlight=1, host url calls [0,1] and a fresh local latest D Blob URL from one readBytes: ${JSON.stringify(result)}`);
+  assert.equal(host.calls.length, 2, 'the successful retry used ONE public readBytes() and no additional host url()');
   assert.equal(final.manual, false);
   assert.equal(final.url.startsWith('blob:'), true);
   assert.notEqual(final.url, 'blob:call-2');
@@ -547,8 +584,8 @@ test('R135 MFO-1 T3: in-flight read that grew past the limit then shrank fails c
   // RED on 85a72f2b: old controller publishes blob:call-1 (rolled-back revision 0) as ready.
   assert.ok(host.maxInFlight === 1 && stale.status === 'error' && stale.manual === false && stale.url === undefined,
     `T3 must fail closed instead of publishing the rolled-back revision-0 URL: ${JSON.stringify(staleResult)}`);
-  assert.deepEqual(host.calls.map((call) => call.revision), [0, 0], 'the initial small read and one cached trailing call returned the rolled-back old URL; over-limit revision 1 is NEVER read');
-  assert.deepEqual(host.calls.map((call) => call.cached), [false, true]);
+  assert.deepEqual(host.calls.map((call) => call.revision), [0], 'R135 r3: only the initial small read; the untrusted rolled-back cache gets zero automatic trailing call and over-limit revision 1 is NEVER read');
+  assert.deepEqual(host.calls.map((call) => call.cached), [false]);
   assert.equal(host.stat.revision, 0, 'real adopt(B) rolled the host stat back to the first read');
   assert.equal(knownSizeOf(controller, host), 2048, 'the panel still knows the newest observed small size');
   controller.retry();
@@ -565,9 +602,9 @@ test('R135 MFO-1 T3: in-flight read that grew past the limit then shrank fails c
   };
   assert.ok(host.maxInFlight === 1 && final.status === 'ready' && final.url.startsWith('blob:') && final.url !== host.currentUrl,
     `T3 retry requires maxInFlight=1 and a fresh local Blob URL for the latest small revision: ${JSON.stringify(result)}`);
-  assert.deepEqual(host.calls.map((call) => call.revision), [0, 0], 'retry uses ONE public readBytes(), never host url() and NEVER over-limit revision 1');
-  assert.deepEqual(host.calls.map((call) => call.cached), [false, true]);
-  assert.equal(host.calls.length, 2);
+  assert.deepEqual(host.calls.map((call) => call.revision), [0], 'retry uses ONE public readBytes(), never host url() and NEVER over-limit revision 1');
+  assert.deepEqual(host.calls.map((call) => call.cached), [false]);
+  assert.equal(host.calls.length, 1);
   assert.equal(host.readBytesCalls, 1);
   assert.notEqual(final.url, 'blob:call-1');
   assert.equal(final.manual, false);
@@ -659,13 +696,32 @@ test('R108 R2: re-start after stop while the abandoned URL call is still pending
   const result = { maxInFlight: host.maxInFlight, calls: host.calls.length, final, currentUrl: host.currentUrl, finalLive: host.isLive(final.status === 'ready' ? final.url : null) };
   for (const waiter of [...host.pending]) waiter.resolve();
   await flush();
-  assert.ok(host.maxInFlight === 1 && host.calls.length === 2 && final.status === 'ready' && host.isLive(final.url),
-    `restart must not overlap a new file.url() with the still-pending abandoned call: ${JSON.stringify(result)}`);
-  assert.equal(host.calls.length, 2, 'the abandoned settlement releases the lock, then one fresh read starts serially');
-  assert.equal(final.status, 'ready');
-  assert.equal(final.url, 'blob:call-1', 'the fresh file.url() invocation reuses the host slot the abandoned call installed for the unchanged revision');
-  assert.equal(host.calls[1].cached, true);
-  assert.equal(host.isLive(final.url), true);
+  // R135 r3 / R2-REV-01: the restarted controller was stopped when call 1 began; its late host
+  // url() settlement must unconditionally poison the shared host cache and the automatic path
+  // must do ZERO further I/O (no cached blob:call-1 reuse, no automatic readBytes).
+  assert.ok(host.maxInFlight === 1 && host.calls.length === 1 && final.status === 'error' && final.manual === false && final.url === undefined,
+    `restart must not overlap or auto-reuse the abandoned call's cached host URL: ${JSON.stringify(result)}`);
+  assert.equal(host.calls.length, 1, 'the abandoned settlement performs zero automatic trailing reads');
+  assert.equal(final.status, 'error');
+  assert.match(String(final.error?.message), /文件已更新/);
+  assert.match(String(final.error?.message), /重试/);
+  assert.equal(host.readBytesCalls, 0, 'the automatic fail-closed path performs no readBytes transfer');
+  assert.equal(host.currentUrl, 'blob:call-1', 'the rolled-back host slot remains installed but is never trusted/published');
+  assert.equal(host.isLive('blob:call-1'), true);
+  // Only the user's explicit retry performs the single local recovery read, serially after the
+  // abandoned settlement released the lease.
+  controller.retry();
+  await flush();
+  const recovered = controller.getSnapshot();
+  const recoveredResult = { maxInFlight: host.maxInFlight, calls: host.calls.length, recovered, currentUrl: host.currentUrl };
+  assert.ok(
+    host.maxInFlight === 1 && host.calls.length === 1 && host.readBytesCalls === 1
+    && recovered.status === 'ready' && recovered.manual === false
+    && recovered.url.startsWith('blob:') && recovered.url !== 'blob:call-1'
+    && host.stat.size === 1024 && host.stat.revision === 0,
+    `explicit retry must read the latest bytes once as a plugin-owned local Blob, never reusing the untrusted cached host URL: ${JSON.stringify(recoveredResult)}`,
+  );
+  assert.equal(host.isLive(recovered.url), false, 'the local Blob URL is plugin-owned and never installed in the host slot');
   controller.stop();
 });
 
@@ -764,7 +820,7 @@ test('R135-REV-01: stale recovery never consults the discarded host cache URL; a
   assert.equal(stale.status, 'error');
   assert.equal(stale.url, undefined);
   assert.equal(host.currentUrl, 'blob:call-2');
-  assert.equal(host.calls.length, 3, 'initial A, slow B and the refused cached trailing call');
+  assert.equal(host.calls.length, 2, 'R135 r3: initial A and slow B only; the automatic path performs zero trailing cached url() call on the untrusted cache');
   // Public readBytes() itself fails (transport error). Recovery must NOT fall back to the cached
   // host url() marked blob:call-2; it stays in a recoverable error state.
   const realReadBytes = host.file.readBytes;
@@ -778,7 +834,7 @@ test('R135-REV-01: stale recovery never consults the discarded host cache URL; a
   assert.equal(stillStale.url, undefined);
   assert.equal(String(stillStale.error?.message), 'Transport not connected');
   assert.equal(failedReadAttempts, 1);
-  assert.equal(host.calls.length, 3, 'stale retry never calls the cached host url() again, not even after a failed readBytes');
+  assert.equal(host.calls.length, 2, 'stale retry never calls the cached host url() again, not even after a failed readBytes');
   assert.equal(host.currentUrl, 'blob:call-2', 'the old host cached URL is still never displayed');
   assert.equal(host.pending.length, 0);
   // Once public readBytes() succeeds it is the ONLY whole-file transfer: its bytes become the
@@ -792,7 +848,7 @@ test('R135-REV-01: stale recovery never consults the discarded host cache URL; a
   assert.equal(recovered.url.startsWith('blob:'), true);
   assert.notEqual(recovered.url, 'blob:call-2');
   assert.notEqual(recovered.url, host.currentUrl);
-  assert.equal(host.calls.length, 3, 'recovery made zero additional host url() calls');
+  assert.equal(host.calls.length, 2, 'recovery made zero additional host url() calls');
   assert.equal(host.readBytesCalls, 1, 'exactly one successful public readBytes transfer');
   assert.equal(host.stat.size, 3072);
   assert.equal(host.stat.revision, 2);
@@ -1088,6 +1144,28 @@ async function runRemountRace({ label, cSize, sameModifiedAt }) {
     host.pending[0].resolve();
     for (let i = 0; i < 8; i += 1) await flush();
     await new Promise((resolve) => setTimeout(resolve, 15));
+    // R135 r3 / R2-REV-01 + R2-REV-02: the stopped old controller's late B settlement poisons the
+    // shared host cache. The remounted controller had queued behind that lease (or sees the stale
+    // marker) and must fail closed in the automatic path with ZERO host I/O: no readBytes(), no
+    // new/cached url(), no local Blob minted. Only an explicit user retry may recover.
+    const failClosedSnapshot = newController.getSnapshot();
+    const failClosed = {
+      snapshot: failClosedSnapshot,
+      hostUrlCalls: host.calls.length,
+      hostCalls: host.calls.map((call) => ({ id: call.id, revision: call.revision, cached: call.cached })),
+      readBytesCalls: host.readBytesCalls,
+      bytesTransferred: host.bytesTransferred,
+      maxInFlight: host.maxInFlight,
+      activeInFlight: host.activeInFlight,
+      currentUrl: host.currentUrl,
+      hostStat: host.stat,
+      spyCreated: spy.created.map((entry) => entry.url),
+      spyRevoked: [...spy.revoked],
+    };
+    // Explicit user retry is the only recovery: ONE public readBytes() -> plugin-owned local Blob.
+    newController.retry();
+    for (let i = 0; i < 8; i += 1) await flush();
+    await new Promise((resolve) => setTimeout(resolve, 15));
     const final = newController.getSnapshot();
     const finalUrl = final.status === 'ready' ? final.url : null;
     const local = finalUrl ? spy.created.find((entry) => entry.url === finalUrl) ?? null : null;
@@ -1113,13 +1191,13 @@ async function runRemountRace({ label, cSize, sameModifiedAt }) {
     };
     newController.stop();
     const revokedAfterStop = finalUrl ? spy.isRevoked(finalUrl) : false;
-    return { markerC, cMeta, publicBeforeC, beforeRelease, afterRelease, revokedAfterStop };
+    return { markerC, cMeta, publicBeforeC, beforeRelease, failClosed, afterRelease, revokedAfterStop };
   });
 }
 
 test('R135-REV-02: remount on the same FileHandle waits for the old slow read, then publishes latest C as a live locally-owned Blob the old settlement cannot revoke', async () => {
   const result = await runRemountRace({ label: 'REV-02', cSize: 3072, sameModifiedAt: false });
-  const { beforeRelease, afterRelease } = result;
+  const { beforeRelease, failClosed, afterRelease } = result;
   // RED on b0d95db: the new controller issued host url call #3 immediately (maxInFlight=2),
   // published host blob:call-3 as ready, then the old B settlement revoked it.
   assert.equal(beforeRelease.hostUrlCalls, 2, 'the remounted controller must not issue a second concurrent host read while old B is pending');
@@ -1129,6 +1207,24 @@ test('R135-REV-02: remount on the same FileHandle waits for the old slow read, t
   assert.equal(beforeRelease.snapshot.status, 'loading', 'the new surface waits visibly instead of publishing a racy URL');
   assert.equal(beforeRelease.currentUrl, 'blob:call-1', 'host slot is still A until slow B settles');
 
+  // R135 r3: after the old stopped B settlement pollutes the shared host cache (and the remounted
+  // auto read had to wait for that lease), the automatic path fails closed with ZERO host I/O.
+  assert.equal(failClosed.snapshot.status, 'error');
+  assert.equal(failClosed.snapshot.manual, false);
+  assert.equal(failClosed.snapshot.url, undefined, 'the automatic path never publishes the rolled-back old B (nor any auto frame)');
+  assert.match(String(failClosed.snapshot.error?.message), /文件已更新/);
+  assert.match(String(failClosed.snapshot.error?.message), /重试/);
+  assert.equal(failClosed.hostUrlCalls, 2, 'no new/cached host url() call is made after the old settlement');
+  assert.deepEqual(failClosed.hostCalls.map((call) => call.cached), [false, false]);
+  assert.equal(failClosed.readBytesCalls, 0, 'the auto path must NOT automatically call readBytes() after waiting the lease');
+  assert.equal(failClosed.bytesTransferred, 0);
+  assert.equal(failClosed.maxInFlight, 1);
+  assert.equal(failClosed.activeInFlight, 0);
+  assert.equal(failClosed.currentUrl, 'blob:call-2', 'host slot holds rolled-back old B, which auto must not trust');
+  assert.equal(failClosed.hostStat.size, 2048);
+  assert.equal(failClosed.hostStat.revision, 1);
+  assert.deepEqual(failClosed.spyCreated, [], 'auto fail-closed creates no plugin-owned local Blob URL');
+  // Only the explicit user retry below performs the single readBytes() local recovery.
   assert.equal(afterRelease.final.status, 'ready');
   assert.equal(afterRelease.final.manual, false);
   assert.equal(afterRelease.hostUrlCalls, 2, 'no additional host file.url() call was made; recovery used ONE public readBytes');
@@ -1151,7 +1247,7 @@ test('R135-REV-02: remount on the same FileHandle waits for the old slow read, t
 
 test('R135-REV-05: same-size same-mtime cross-remount save is still detected through the shared lease; latest C bytes stay live and old B cannot revoke them', async () => {
   const result = await runRemountRace({ label: 'REV-05', cSize: 2048, sameModifiedAt: true });
-  const { beforeRelease, afterRelease } = result;
+  const { beforeRelease, failClosed, afterRelease } = result;
   assert.deepEqual(result.cMeta, result.publicBeforeC, 'C has exactly the same public size and mtime as B');
   assert.equal(result.cMeta.size, 2048);
   // RED on b0d95db: no shared lease / observation generation; new controller publishes old B
@@ -1159,6 +1255,20 @@ test('R135-REV-05: same-size same-mtime cross-remount save is still detected thr
   assert.equal(beforeRelease.hostUrlCalls, 2, 'same-metadata C save must not let the remounted controller overlap old B');
   assert.equal(beforeRelease.maxInFlight, 1);
   assert.equal(beforeRelease.snapshot.status, 'loading');
+  // R135 r3: even when the rolled-back B and latest C have identical public size+mtime, the auto
+  // path after waiting the old lease must fail closed with zero reads rather than gamble on the cache.
+  assert.equal(failClosed.snapshot.status, 'error');
+  assert.equal(failClosed.snapshot.manual, false);
+  assert.equal(failClosed.snapshot.url, undefined);
+  assert.match(String(failClosed.snapshot.error?.message), /文件已更新/);
+  assert.equal(failClosed.hostUrlCalls, 2);
+  assert.equal(failClosed.readBytesCalls, 0);
+  assert.equal(failClosed.bytesTransferred, 0);
+  assert.equal(failClosed.maxInFlight, 1);
+  assert.equal(failClosed.currentUrl, 'blob:call-2');
+  assert.equal(failClosed.hostStat.size, 2048);
+  assert.equal(failClosed.hostStat.revision, 1);
+  assert.deepEqual(failClosed.spyCreated, []);
   assert.equal(afterRelease.final.status, 'ready');
   assert.equal(afterRelease.final.manual, false);
   assert.equal(afterRelease.hostUrlCalls, 2, 'recovery uses the single public readBytes, never host cached B url()');
@@ -1173,4 +1283,332 @@ test('R135-REV-05: same-size same-mtime cross-remount save is still detected thr
   assert.equal(afterRelease.shownText.includes('slow B'), false);
   assert.equal(afterRelease.hostStat.revision, 2);
   assert.equal(result.revokedAfterStop, true);
+});
+
+// ---------------------------------------------------------------------------
+// R135 r3 (242-MFO-r135-r3): REV-02 concurrency-lease boundary hardening.
+//  - R2-REV-01: a host url() started by a STOPPED controller pollutes the shared cache even when
+//    that controller observed no watch advancement; a later controller on the same handle must
+//    never trust/publish the rolled-back host URL.
+//  - R2-REV-02: waiting for another controller's lease must never turn the automatic path into an
+//    unconditional readBytes() that bypasses the 20 MiB confirmation gate.
+// ---------------------------------------------------------------------------
+
+async function runStoppedSettlementRollback({ label, cSize, sameModifiedAt }) {
+  const enc = new TextEncoder();
+  const markerA = `${label} initial A`;
+  const markerB = `${label} slow B`;
+  const markerC = `${label} latest C`;
+  const bytesA = enc.encode(`%PDF-1.4\n% ${markerA}\n%%EOF`);
+  const bytesB = enc.encode(`%PDF-1.4\n% ${markerB}\n%%EOF`);
+  const bytesC = enc.encode(`%PDF-1.4\n% ${markerC}\n%%EOF`);
+  const host = createHostFile(1024, bytesA);
+  return withBlobUrlSpy(async (spy) => {
+    const oldController = new WebPdfController(host.file);
+    oldController.start();
+    await flush();
+    assert.equal(oldController.getSnapshot().status, 'ready');
+    assert.equal(host.calls.length, 1);
+    // Slow B is in flight on the old surface.
+    host.setHold(true);
+    host.externalWrite(2048, bytesB);
+    assert.equal(host.calls.length, 2);
+    assert.equal(host.activeInFlight, 1);
+    // The old surface unmounts BEFORE C is saved. Its pending host read is now abandoned; this
+    // stopped controller can never observe C's watch event (it already unsubscribed).
+    oldController.stop();
+    host.setHold(false);
+    // Disk latest C arrives while no controller is mounted. With sameModifiedAt it has exactly the
+    // same public size + mtime as B; only the host's hidden revision/content differs.
+    host.externalWrite(cSize, bytesC, sameModifiedAt ? { sameModifiedAt: true } : {});
+    const cMeta = { size: host.stat.size, modifiedAt: host.stat.modifiedAt };
+    // Slow B settles first. Real adopt(B) rolls the public stat and currentUrl slot back to B.
+    host.pending[0].resolve();
+    for (let i = 0; i < 6; i += 1) await flush();
+    const afterOldSettlement = {
+      hostStat: host.stat,
+      currentUrl: host.currentUrl,
+      oldSnapshot: oldController.getSnapshot(),
+      readBytesCalls: host.readBytesCalls,
+      bytesTransferred: host.bytesTransferred,
+      hostUrlCalls: host.calls.length,
+    };
+    assert.ok(
+      host.stat.size === 2048 && host.stat.revision === 1 && host.currentUrl === 'blob:call-2'
+      && host.calls.length === 2 && host.readBytesCalls === 0 && host.bytesTransferred === 0,
+      `the stopped old controller's late B settlement must roll the real host back to cached blob:call-2 without any new read: ${JSON.stringify(afterOldSettlement)}`,
+    );
+    // A brand-new controller mounts on the exact same handle after the rollback settled.
+    const newController = new WebPdfController(host.file);
+    newController.start();
+    for (let i = 0; i < 6; i += 1) await flush();
+    const auto = newController.getSnapshot();
+    const autoState = {
+      auto,
+      hostUrlCalls: host.calls.length,
+      hostCallLog: host.calls.map((call) => ({ id: call.id, revision: call.revision, cached: call.cached })),
+      currentUrl: host.currentUrl,
+      hostStat: host.stat,
+      readBytesCalls: host.readBytesCalls,
+      bytesTransferred: host.bytesTransferred,
+      blobUrlsCreated: spy.created.length,
+      blobUrlsRevoked: [...spy.revoked],
+      maxInFlight: host.maxInFlight,
+      cMeta,
+    };
+    // RED on fff95873: the shared lease is "clean and idle" (the stopped settlement neither
+    // recorded blob:call-2 as discarded nor raised staleCacheDetected), so the remounted controller
+    // calls file.url(), receives the cached rolled-back B URL and publishes it as ready
+    // {status:'ready', url:'blob:call-2'}.
+    assert.ok(
+      auto.status === 'error' && auto.manual === false && auto.url === undefined
+      && typeof auto.error?.message === 'string' && auto.error.message.includes('文件已更新')
+      && auto.error.message.includes('重试')
+      && host.calls.length === 2 && host.calls.every((call) => call.cached === false)
+      && host.currentUrl === 'blob:call-2'
+      && host.stat.size === 2048 && host.stat.revision === 1
+      && host.maxInFlight === 1
+      && host.readBytesCalls === 0 && host.bytesTransferred === 0
+      && spy.created.length === 0,
+      `after the stopped slow B settled first, the remounted auto path must fail closed with zero reads and never call url()/publish old B: ${JSON.stringify(autoState)}`,
+    );
+    // Explicit user retry is the only recovery. It performs ONE public readBytes() and displays
+    // those latest C bytes as a plugin-owned local Blob, never the rolled-back host cache URL.
+    newController.retry();
+    assert.deepEqual(newController.getSnapshot(), { file: host.file, status: 'loading', manual: false });
+    for (let i = 0; i < 6; i += 1) await flush();
+    const final = newController.getSnapshot();
+    const finalUrl = final.status === 'ready' ? final.url : null;
+    const local = finalUrl ? spy.created.find((entry) => entry.url === finalUrl) ?? null : null;
+    const shownText = local ? await local.blob.text() : '';
+    const afterRetry = {
+      final,
+      finalUrl,
+      shownText,
+      hostUrlCalls: host.calls.length,
+      readBytesCalls: host.readBytesCalls,
+      bytesTransferred: host.bytesTransferred,
+      currentUrl: host.currentUrl,
+      hostStat: host.stat,
+      blobUrlsCreated: spy.created.map((entry) => entry.url),
+      blobUrlsRevoked: [...spy.revoked],
+      maxInFlight: host.maxInFlight,
+      knownSize: newController.getKnownSize(),
+    };
+    assert.ok(
+      final.status === 'ready' && final.manual === false && finalUrl !== null
+      && finalUrl.startsWith('blob:') && finalUrl !== 'blob:call-2' && finalUrl !== host.currentUrl
+      && local !== null && local.blob.type === 'application/pdf'
+      && local.blob.size === bytesC.byteLength
+      && shownText.includes(markerC) && !shownText.includes('slow B') && !shownText.includes(markerB)
+      && host.calls.length === 2
+      && host.readBytesCalls === 1 && host.bytesTransferred === bytesC.byteLength
+      && host.maxInFlight === 1
+      && host.currentUrl === 'blob:call-2'
+      && host.stat.size === cSize && host.stat.revision === 2
+      && spy.isRevoked(finalUrl) === false && !host.revokedUrls.includes(finalUrl)
+      && newController.getKnownSize() === cSize,
+      `explicit retry must consume exactly ONE readBytes into a live local Blob showing latest C, never the rolled-back host B URL: ${JSON.stringify(afterRetry)}`,
+    );
+    newController.stop();
+    assert.equal(finalUrl ? spy.isRevoked(finalUrl) : false, true, 'stopping the new controller revokes its local C Blob URL');
+    return { afterOldSettlement, autoState, afterRetry, revokedAfterStop: finalUrl ? spy.isRevoked(finalUrl) : false };
+  });
+}
+
+test('R135-R3-REV-01a: stopped slow B settles first after C changed size/mtime — remounted auto fails closed with zero reads and never publishes old B; explicit retry publishes latest C from one readBytes', async () => {
+  const result = await runStoppedSettlementRollback({ label: 'R3-REV-01a', cSize: 3072, sameModifiedAt: false });
+  assert.equal(result.afterRetry.hostStat.revision, 2);
+  assert.equal(result.revokedAfterStop, true);
+});
+
+test('R135-R3-REV-01b: stopped slow B settles first after a same-size same-mtime C — remounted auto still fails closed and explicit retry shows the latest C content rather than rolled-back B', async () => {
+  const result = await runStoppedSettlementRollback({ label: 'R3-REV-01b', cSize: 2048, sameModifiedAt: true });
+  assert.deepEqual(result.autoState.cMeta, { size: 2048, modifiedAt: '2026-12-25T00:00:01Z' });
+  assert.equal(result.afterRetry.shownText.includes('R3-REV-01b latest C'), true);
+  assert.equal(result.revokedAfterStop, true);
+});
+
+async function runMintWindowOverLimit({ label, explicitAction }) {
+  const SIZE_32_MIB = 32 * 1024 * 1024;
+  const enc = new TextEncoder();
+  const markerA = `${label} initial A`;
+  const markerB = `${label} slow B`;
+  const markerC = `${label} 32MiB latest C`;
+  const bytesA = enc.encode(`%PDF-1.4\n% ${markerA}\n%%EOF`);
+  const bytesB = enc.encode(`%PDF-1.4\n% ${markerB}\n%%EOF`);
+  const bytesC = new Uint8Array(SIZE_32_MIB);
+  bytesC.set(enc.encode(`%PDF-1.4\n% ${markerC}\n`), 0);
+  const tail = enc.encode('\n%%EOF\n');
+  bytesC.set(tail, SIZE_32_MIB - tail.length);
+  const host = createHostFile(1024, bytesA);
+  return withBlobUrlSpy(async (spy) => {
+    const oldController = new WebPdfController(host.file);
+    oldController.start();
+    await flush();
+    assert.equal(oldController.getSnapshot().status, 'ready');
+    assert.equal(host.calls.length, 1);
+    // Slow B read starts (the host captured old small B).
+    host.setHold(true);
+    host.externalWrite(2048, bytesB);
+    assert.equal(host.calls.length, 2);
+    assert.equal(host.activeInFlight, 1);
+    // Surface unmounts; its slow B url() promise remains pending on the shared handle.
+    oldController.stop();
+    // Disk latest C is the 32 MiB over-limit version.
+    host.externalWrite(SIZE_32_MIB, bytesC);
+    host.setHold(false);
+    // The slow B transfer now finishes its readContents(): adopt(B) rolls public stat back to the
+    // old small B, but createUrl() is still inside its asynchronous Blob mint window. The url()
+    // promise is unresolved and the stopped old controller still holds the shared lease.
+    host.holdNextMint();
+    host.pending[0].resolve();
+    for (let i = 0; i < 4; i += 1) await flush();
+    const mintWindow = {
+      hostStat: host.stat,
+      hostLatest: host.latest,
+      currentUrl: host.currentUrl,
+      activeInFlight: host.activeInFlight,
+      urlCalls: host.calls.length,
+      readBytesCalls: host.readBytesCalls,
+      bytesTransferred: host.bytesTransferred,
+      mintHeld: host.mintHeldCount,
+    };
+    assert.ok(
+      host.stat.size === 2048 && host.stat.revision === 1
+      && host.latest.size === SIZE_32_MIB && host.latest.revision === 2
+      && host.currentUrl === 'blob:call-1' && host.activeInFlight === 1
+      && host.calls.length === 2 && host.readBytesCalls === 0 && host.bytesTransferred === 0
+      && host.mintHeldCount === 1,
+      `mint-window setup: real adopt(B) rolled public stat to small B while disk latest is 32 MiB C and old url() is still pending: ${JSON.stringify(mintWindow)}`,
+    );
+    // A brand-new controller mounts during that mint window. Public stat looks like small B, so
+    // its auto branch queues behind the still-held lease of the old url() call.
+    const newController = new WebPdfController(host.file);
+    newController.start();
+    for (let i = 0; i < 4; i += 1) await flush();
+    const during = {
+      snapshot: newController.getSnapshot(),
+      urlCalls: host.calls.length,
+      activeInFlight: host.activeInFlight,
+      maxInFlight: host.maxInFlight,
+      readBytesCalls: host.readBytesCalls,
+      bytesTransferred: host.bytesTransferred,
+      blobUrlsCreated: spy.created.length,
+      currentUrl: host.currentUrl,
+    };
+    assert.ok(
+      during.snapshot.status === 'loading' && during.snapshot.manual === false
+      && during.urlCalls === 2 && during.activeInFlight === 1 && during.maxInFlight === 1
+      && during.readBytesCalls === 0 && during.bytesTransferred === 0 && during.blobUrlsCreated === 0
+      && during.currentUrl === 'blob:call-1',
+      `the remounted controller must queue behind the old controller's lease without overlapping or reading: ${JSON.stringify(during)}`,
+    );
+    // Finish the old Blob mint. The host installs the rolled-back B slot (blob:call-2), the old
+    // stopped controller settles (polluting the shared lease), and the lease passes to the new one.
+    host.releaseHeldMint();
+    for (let i = 0; i < 8; i += 1) await flush();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const auto = newController.getSnapshot();
+    const autoState = {
+      auto,
+      urlCalls: host.calls.length,
+      hostCallLog: host.calls.map((call) => ({ id: call.id, revision: call.revision, cached: call.cached })),
+      currentUrl: host.currentUrl,
+      hostStat: host.stat,
+      hostLatest: host.latest,
+      readBytesCalls: host.readBytesCalls,
+      bytesTransferred: host.bytesTransferred,
+      blobUrlsCreated: spy.created.map((entry) => entry.url),
+      blobUrlsRevoked: [...spy.revoked],
+      maxInFlight: host.maxInFlight,
+      activeInFlight: host.activeInFlight,
+    };
+    // RED on fff95873: after waiting for the old lease, the auto path unconditionally calls public
+    // readBytes(): readBytesCalls=1, bytesTransferred=33,554,432; it mints a 32 MiB local Blob,
+    // discovers the latest C is over the 20 MiB limit and revokes it back to gate. The user never
+    // approved that whole-file transfer.
+    assert.ok(
+      auto.status === 'error' && auto.manual === false && auto.url === undefined
+      && typeof auto.error?.message === 'string' && auto.error.message.includes('文件已更新')
+      && auto.error.message.includes('重试')
+      && host.calls.length === 2 && host.calls.every((call) => call.cached === false)
+      && host.currentUrl === 'blob:call-2'
+      && host.stat.size === 2048 && host.stat.revision === 1
+      && host.maxInFlight === 1 && host.activeInFlight === 0
+      && host.readBytesCalls === 0 && host.bytesTransferred === 0
+      && spy.created.length === 0,
+      `auto path after waiting for the old lease must do ZERO host I/O (no readBytes, no new url) and fail closed into the recoverable prompt; old code transferred 33,554,432 bytes unasked: ${JSON.stringify(autoState)}`,
+    );
+    // Only the user's explicit approval/retry may read the over-limit latest revision. That single
+    // public readBytes() is rendered directly as the plugin-owned local Blob showing latest 32 MiB C.
+    if (explicitAction === 'approve') newController.approve();
+    else newController.retry();
+    const loading = newController.getSnapshot();
+    await flush();
+    for (let i = 0; i < 8; i += 1) await flush();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const final = newController.getSnapshot();
+    const finalUrl = final.status === 'ready' ? final.url : null;
+    const local = finalUrl ? spy.created.find((entry) => entry.url === finalUrl) ?? null : null;
+    let shownByteLength = 0;
+    let shownHead = '';
+    let shownTail = '';
+    if (local) {
+      const shown = new Uint8Array(await local.blob.arrayBuffer());
+      shownByteLength = shown.byteLength;
+      shownHead = new TextDecoder().decode(shown.subarray(0, 128));
+      shownTail = new TextDecoder().decode(shown.subarray(SIZE_32_MIB - tail.length));
+    }
+    const afterAction = {
+      loading,
+      final,
+      finalUrl,
+      shownByteLength,
+      shownHead,
+      shownTail,
+      blobSize: local?.blob.size ?? null,
+      blobType: local?.blob.type ?? null,
+      urlCalls: host.calls.length,
+      readBytesCalls: host.readBytesCalls,
+      bytesTransferred: host.bytesTransferred,
+      currentUrl: host.currentUrl,
+      hostStat: host.stat,
+      hostLatest: host.latest,
+      blobUrlsCreated: spy.created.map((entry) => entry.url),
+      blobUrlsRevoked: [...spy.revoked],
+      maxInFlight: host.maxInFlight,
+      activeInFlight: host.activeInFlight,
+      liveBeforeStop: finalUrl ? !spy.isRevoked(finalUrl) : false,
+    };
+    assert.ok(
+      loading.status === 'loading' && loading.manual === (explicitAction === 'approve')
+      && final.status === 'ready' && final.manual === true && finalUrl !== null
+      && finalUrl.startsWith('blob:') && finalUrl !== 'blob:call-2' && finalUrl !== host.currentUrl
+      && local !== null && local.blob.size === SIZE_32_MIB && local.blob.type === 'application/pdf'
+      && shownByteLength === SIZE_32_MIB && shownHead.includes(markerC)
+      && shownHead.includes('32MiB latest C') && shownTail === '\n%%EOF\n'
+      && host.calls.length === 2
+      && host.readBytesCalls === 1 && host.bytesTransferred === SIZE_32_MIB
+      && host.maxInFlight === 1 && host.activeInFlight === 0
+      && host.currentUrl === 'blob:call-2'
+      && host.stat.size === SIZE_32_MIB && host.stat.revision === 2
+      && spy.created.length === 1 && spy.isRevoked(finalUrl) === false
+      && !host.revokedUrls.includes(finalUrl),
+      `explicit ${explicitAction} after the zero-read fail-closed prompt must perform exactly ONE readBytes and render the latest 32 MiB C as the live local Blob: ${JSON.stringify({ ...afterAction, shownHead: shownHead.slice(0, 80) })}`,
+    );
+    newController.stop();
+    assert.equal(finalUrl ? spy.isRevoked(finalUrl) : false, true, 'unmount revokes the approved local 32 MiB Blob URL');
+    return { mintWindow, during, autoState, afterAction };
+  });
+}
+
+test('R135-R3-REV-02a: remount during adopt(B)→Blob mint window with 32 MiB C on disk never auto-reads; explicit approve transfers exactly one readBytes and renders latest C', async () => {
+  const result = await runMintWindowOverLimit({ label: 'R3-REV-02a', explicitAction: 'approve' });
+  assert.equal(result.autoState.bytesTransferred, 0);
+});
+
+test('R135-R3-REV-02b: recoverable fail-closed prompt after waiting the old lease also stays zero-I/O; explicit retry transfers exactly one readBytes and renders latest 32 MiB C', async () => {
+  const result = await runMintWindowOverLimit({ label: 'R3-REV-02b', explicitAction: 'retry' });
+  assert.equal(result.autoState.readBytesCalls, 0);
 });
