@@ -62,9 +62,9 @@ test('218-A (217-M master, updated by 229-1 U2): MFO playback unknown-error fall
   assert.ok(!sanitizeUiErrorMessage(pkg).includes(MASKED));
 });
 
-test('218-A/228-M/229-1: MFO vector fixture carries 560 entries (487 baseline + 73 d229-* including U1, P2 and U5)', () => {
+test('218-A/228-M/229-1/R141: MFO vector fixture carries 1892 entries (487 baseline + d229-* + R141 r15 groups)', () => {
   const fixture = JSON.parse(readFileSync(new URL('./path-redaction-vectors.json', import.meta.url), 'utf8'));
-  assert.equal(fixture.vectors.length, 560);
+  assert.equal(fixture.vectors.length, 1892);
   assert.equal(fixture.originalVectorCount, 487);
   for (const id of ['d217-email-hyphen-suffix-please', 'd217-email-idn-ascii-label-cn', 'd217-email-atext-ampersand', 'd217-email-quoted-local-ops']) {
     assert.ok(fixture.vectors.some((v) => v.id === id), `missing 217-M vector ${id}`);
@@ -77,6 +77,9 @@ test('218-A/228-M/229-1: MFO vector fixture carries 560 entries (487 baseline + 
   }
   for (const id of ['d229-u1-chinese-period-suffix', 'd229-u1-domain-literal-unclosed-to-line-end', 'd229-p2-keep-scoped-stable', 'd229-network-default-off']) {
     assert.ok(fixture.vectors.some((v) => v.id === id), `missing 229-1 vector ${id}`);
+  }
+  for (const id of ['r141-matrix-https-space', 'r141r8-contract-c-json-block-newline-stop', 'r141r15-fix14-w5']) {
+    assert.ok(fixture.vectors.some((v) => v.id === id), `missing R141 r15 vector ${id}`);
   }
 });
 
