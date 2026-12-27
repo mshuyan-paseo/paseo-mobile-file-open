@@ -18,7 +18,7 @@ WAV、MP3、M4A、AAC、FLAC、AIFF、OGG、OPUS 可选择“在 Paseo 内试听
 
 原生 iOS 0.14.0 上的 MP4 预览已由用户实机确认画面、播放控件及播放正常。PDF、其他编码/格式以及网页端行为尚未逐项实机验证；不兼容时仍可外部打开。Windows 默认程序打开插件保持独立。
 
-### Unreleased
+### v0.2.15（2026-12-27）
 
 - **R141 r15 共享脱敏母版与发布门禁同步（派单 242-R141，独立分支 `chore/r141-sync-gates` 基于 `main` `f42f46e6`，2026-12-27，不升版本号、不发版；现行口径取代此前 R98）**：经母仓 `node scripts/sync-gates.mjs --apply --repos paseo-mobile-file-open` 精准同步，`shared/private-text-redaction.ts` 对齐 R141 r15 晋升母版（`8f8986c1`，LF 287,019 B，SHA-256 `b3781963ebe1a7f1499e0ac3f20822ee302c7f64422faff2eb8635321c5b7646`），修复 URL 密码脱敏泄漏等；`tests/path-redaction-vectors.json` 对齐统一向量 1,892 条（LF 619,511 B，SHA-256 `32d41b4f0b0aaafaa7ffbdff4da8b608f526ac70a7a36cb358a4187ab6884264`）；`scripts/release.mjs`（22,541 B，SHA-256 `e9030585addf208c9697b5cc21351a64438b8be6285352a2e2c8894af4ad9ccb`）与 `scripts/release-selftest.mjs`（35,833 B，SHA-256 `23353302b15008be1c13ee1ec34a5a3ebb95c3febaa7385b337a4be484e162d6`）同步到 `8f8986c1` 模板（发布脚本补齐目标版本树检查等发布前校验）。`shared/file-actions.ts` 经共享母版驱动显示/试听漏斗，纯客户端运行时随母版收紧，需随下一次正式发版生效；业务源码零改动。测试侧更新共享向量计数 560→1,892，并为 5 条 R141 折行新形态固定经真实单行漏斗后的更严格精确输出（`mustNotContain`/幂等/限长断言保持，未削弱）。
 
