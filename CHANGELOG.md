@@ -1,4 +1,4 @@
-## Unreleased
+## v0.3.0（2026-12-30）
 
 - **R229（2026-12-30，`paseo-mobile-file-open` Wave 2B 纯 0.23.0 收敛与 D-B4 死分支清理，目标版本 v0.3.0；基线 `origin/main == v0.2.16^{} == 0429bca4273f2a6c9ec0fea822b5196fc08afc68`，仅推功能分支 `feat/r229-0230-simplify`，不发版/不打 tag/不推 `main` 或 `dev`，`package.json.version` 保持 `0.2.16`）**
   - **D-B4 可空旧宿主 `playAudio` 死分支清理**：`client/file-panel.tsx` 的 `FilePanel` 属性不再接受 `playAudio: null`，试听按钮不再被可空判断遮蔽；`client/panel-operations.ts` 的 `PanelOperationsDeps.playAudio` 改为 0.23.0 宿主必供的非空函数，移除不可达的缺 `playAudio` 分支（非音频格式的错误兜底保留）；`shared/file-actions.ts` 的 `handledExtensions(platform)` 移除旧 `canPlayAudio` 能力参数，音频格式在所有平台始终接管；`index.client.tsx` 同步调用。正常播放、错误映射中文兜底、`readBytes → playAudio → settle` 原子音频槽与取消/删除/卸载释放保护全部保持原样，未改动音频防护逻辑。
