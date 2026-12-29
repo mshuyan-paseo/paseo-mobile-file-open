@@ -4,11 +4,11 @@ import type { PluginFile, PluginFilePanelProps } from '@getpaseo/plugin/client';
 import { DocumentFrame, Loading, ScrollView } from '@getpaseo/plugin/client/ui';
 import { audioMime, canPreview, formatFileSize, previewKind, sanitizeUiErrorMessage, type ClientPlatform } from '../shared/file-actions';
 import { WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES } from '../shared/file-actions';
-import { createPanelOperations, EMPTY_PANEL_STATE, FILE_DELETED_MESSAGE, getAudioPlaybackSnapshot, subscribeAudioPlayback, type PanelOperationsDeps, type PanelState } from './panel-operations';
+import { createPanelOperations, EMPTY_PANEL_STATE, FILE_DELETED_MESSAGE, getAudioPlaybackSnapshot, subscribeAudioPlayback, type AudioSource, type PanelOperationsDeps, type PanelState } from './panel-operations';
 import { WebPdfController } from './web-pdf-preview';
 
-/** Null when the client has no `playAudio`, which hides the listen button. */
-type Props=PluginFilePanelProps & {playAudio:((audio:{base64:string;mimeType:string})=>Promise<void>)|null};
+/** Paseo 0.23.0 clients always provide `playAudio`; the plugin entry injects it into the panel. */
+type Props=PluginFilePanelProps & {playAudio:(audio:AudioSource)=>Promise<void>};
 
 /** Theme font size with a numeric fallback for hosts without `theme.fontSize`. */
 function fontSizeOf(theme: PluginFilePanelProps['theme'], size: 'sm'|'base'|'lg', fallback: number): number {
@@ -180,7 +180,7 @@ export function FilePanel({file,theme,layout,playAudio}:Props){
     <Text style={{color:muted,fontSize:baseSize}}>{formatFileSize(file.size)}</Text>
     {preview && button(busy.preview?'正在准备预览…':(preview==='document'?'尝试在 Paseo 内预览':'在 Paseo 内预览'),'preview',busy.preview||busy.audio)}
     {audioPlayingNotice}
-    {mime && playAudio && button(busy.audio?'正在读取或播放…':'在 Paseo 内试听','audio',busy.audio||busy.preview||audioPlaying)}
+    {mime && button(busy.audio?'正在读取或播放…':'在 Paseo 内试听','audio',busy.audio||busy.preview||audioPlaying)}
     {preview && <Text style={{color:muted,fontSize:baseSize,lineHeight:22}}>如果当前设备无法显示此格式，可使用其他应用打开。</Text>}
     {nativeShare && <>
       <Text style={{color:muted,fontSize:baseSize,lineHeight:22}}>使用 iOS 系统菜单选择兼容应用，或选择“存储到文件”。</Text>

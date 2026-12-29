@@ -24,6 +24,9 @@ import { FilePanel } from "../../client/file-panel.tsx";
 import { FILE_DELETED_MESSAGE } from "../../client/panel-operations.ts";
 import { WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES } from "../../shared/file-actions.ts";
 
+/** R229 D-B4: the real 0.23.0 entry always supplies a playAudio function. */
+const noopPlayAudio = async () => {};
+
 const theme = {
   colors: {
     surface0: "#ffffff", surface1: "#eeeeee", surface2: "#dddddd",
@@ -93,7 +96,7 @@ test("(a) web small PDF (≤20 MB) auto-loads through the plugin controller (no 
       size: WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES,
       url: async () => { urlCalls += 1; return "blob:small-pdf"; },
     });
-    const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: null } as any));
+    const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: noopPlayAudio } as any));
     assertCleanStructure(renderer.toJSON());
     assertNoNestedPressable(renderer.toJSON());
     assert.equal(urlCalls, 1, "the under-limit PDF resolves file.url() once on mount");
@@ -117,7 +120,7 @@ test("(b) web large PDF (>20 MB) never mounts the auto-reloading useFileUrl hook
       path: "/w/big.pdf",
       url: async () => { oneShotUrlCalls += 1; return "blob:big-pdf"; },
     });
-    const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: null } as any));
+    const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: noopPlayAudio } as any));
     assertCleanStructure(renderer.toJSON());
     assertNoNestedPressable(renderer.toJSON());
     assert.equal(urlCallsFor(file.path), 0, "the first render never calls useFileUrl");
@@ -162,10 +165,10 @@ test("switching to another large file resets the manual approval", async () => {
     resetHarness();
     const first = makeFile({ size: WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES + 1, path: "/w/one.pdf", name: "one.pdf" });
     const second = makeFile({ size: WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES + 2, path: "/w/two.pdf", name: "two.pdf" });
-    const renderer = await renderStructure(h(FilePanel, { file: first.file, theme, layout, playAudio: null } as any));
+    const renderer = await renderStructure(h(FilePanel, { file: first.file, theme, layout, playAudio: noopPlayAudio } as any));
     await act(async () => { buttons(renderer, "加载 PDF 预览")[0].props.onPress(); });
     assert.equal(renderer.root.findAllByType("DocumentFrame" as any).length, 1);
-    await act(async () => { renderer.update(h(FilePanel, { file: second.file, theme, layout, playAudio: null } as any)); });
+    await act(async () => { renderer.update(h(FilePanel, { file: second.file, theme, layout, playAudio: noopPlayAudio } as any)); });
     assert.equal(urlCallsFor(second.file.path), 0, "the new large file starts gated");
     assert.equal(renderer.root.findAllByType("DocumentFrame" as any).length, 0);
     assert.equal(buttons(renderer, "加载 PDF 预览").length, 1);
@@ -178,7 +181,7 @@ test("(c) deletion shows FILE_DELETED_MESSAGE inline without any toast", async (
   await withPlatform("web", async () => {
     resetHarness();
     const { file, emit } = makeFile({ size: 1024 });
-    const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: null } as any));
+    const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: noopPlayAudio } as any));
     assert.equal(renderer.root.findAllByType("DocumentFrame" as any).length, 1);
     // R108: the plugin-owned controller and the panel both learn about deletion from watch.
     await act(async () => { emit({ type: "deleted" }); });
@@ -200,7 +203,7 @@ test("G3-MFO-02 deleting a large web PDF hides the load button and the 220px pre
   await withPlatform("web", async () => {
     resetHarness();
     const { file, emit } = makeFile({ size: 21 * 1024 * 1024, name: "big-del.pdf", path: "/w/big-del.pdf" });
-    const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: null } as any));
+    const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: noopPlayAudio } as any));
     assert.equal(buttons(renderer, "加载 PDF 预览").length, 1);
     await act(async () => { emit({ type: "deleted" }); });
     assert.ok(textsOf(renderer).some((t) => t.includes(FILE_DELETED_MESSAGE)));
@@ -256,7 +259,7 @@ test("(d) Android: document preview with the download fallback guidance, no iOS 
   await withPlatform("android", async () => {
     resetHarness();
     const { file } = makeFile({ name: "doc.docx", extension: "docx", path: "/w/doc.docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
-    const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: null } as any));
+    const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: noopPlayAudio } as any));
     assertCleanStructure(renderer.toJSON());
     assertNoNestedPressable(renderer.toJSON());
     assert.equal(buttons(renderer, "尝试在 Paseo 内预览").length, 1);
@@ -270,8 +273,8 @@ test("compact layout keeps the gated web PDF structure identical", async () => {
   await withPlatform("web", async () => {
     resetHarness();
     const { file } = makeFile({ size: WEB_PDF_AUTO_PREVIEW_LIMIT_BYTES + 1, path: "/w/big.pdf", name: "big.pdf" });
-    const wide = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: null } as any));
-    const compact = await renderStructure(h(FilePanel, { file, theme, layout: { compact: true, platform: "web" }, playAudio: null } as any));
+    const wide = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: noopPlayAudio } as any));
+    const compact = await renderStructure(h(FilePanel, { file, theme, layout: { compact: true, platform: "web" }, playAudio: noopPlayAudio } as any));
     assertCleanStructure(wide.toJSON());
     assertCleanStructure(compact.toJSON());
     assertNoNestedPressable(wide.toJSON());
@@ -291,7 +294,7 @@ test("MFO-R47-01 web PDF preview error exit renders Chinese without the private 
       size: 1024,
       url: async () => { throw new Error("EACCES: permission denied, open 'E:\\私有目录\\a.pdf'"); },
     });
-    const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: null } as any));
+    const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: noopPlayAudio } as any));
     const texts = textsOf(renderer);
     assert.ok(texts.some((t) => t.includes("权限不足，无法读取此文件")), "the web PDF error exit shows the Chinese classification");
     for (const t of texts) {
@@ -314,7 +317,7 @@ test("R108 M1: unmounting the panel makes a late file.url() success or rejection
       const pending = new Promise<string>((resolve, reject) => { settle = resolve; fail = reject; });
       let urlCalls = 0;
       const { file } = makeFile({ size: 1024, url: () => { urlCalls += 1; return pending; } });
-      const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: null } as any));
+      const renderer = await renderStructure(h(FilePanel, { file, theme, layout, playAudio: noopPlayAudio } as any));
       assert.equal(urlCalls, 1, "the under-limit PDF started its single auto read");
       assert.equal(renderer.root.findAllByType("Loading" as any).length, 1, "the in-flight read shows the official Loading state");
       await unmountStructure(renderer);

@@ -28,7 +28,7 @@ function setup({ size = 1024, extension = 'mp3', share = async () => ({ action: 
   };
   const operations = createPanelOperations(
     { get current() { return state; }, set(patch) { state = { ...state, ...patch }; } },
-    () => ({ playAudio: playAudio && (audio => { played.push(audio); return playAudio(audio); }), share: (content, options) => { shared.push([content, options]); return share(content, options); }, dismissedAction: 'dismissedAction' }),
+    () => ({ playAudio: (audio => { played.push(audio); return playAudio(audio); }), share: (content, options) => { shared.push([content, options]); return share(content, options); }, dismissedAction: 'dismissedAction' }),
   );
   return { operations, file, url, bytes, played, shared, state: () => state, reads: () => reads };
 }
@@ -46,7 +46,7 @@ function mountedPanel({ playAudio = async () => {} } = {}) {
   return {
     show({ name, extension }) {
       file = { name, extension, size: 1024, readBytes: async () => new Uint8Array([1, 2, 3]) };
-      const deps = () => ({ playAudio: playAudio && (audio => { played.push(audio); return playAudio(audio); }), share: null, dismissedAction: undefined });
+      const deps = () => ({ playAudio: (audio => { played.push(audio); return playAudio(audio); }), share: null, dismissedAction: undefined });
       operations ??= createPanelOperations(view, deps);
       operations.reset();
     },
@@ -166,8 +166,8 @@ test('failures of the current operation are reported', async () => {
   await pending;
   assert.equal(failing.state().error, '播放已停止。');
 
-  // Nothing is read when the file is not audio or the client has no `playAudio`.
-  for (const blocked of [setup({ extension: 'pdf' }), setup({ playAudio: null })]) {
+  // Nothing is read when the file is not audio.
+  for (const blocked of [setup({ extension: 'pdf' })]) {
     await blocked.operations.run('audio', blocked.file);
     assert.equal(blocked.state().error, '此格式或当前客户端不支持应用内试听，请使用其他应用打开。');
     assert.equal(blocked.reads(), 0);
@@ -696,7 +696,7 @@ test('MFO-Z2-01 (218-A): a disk change arriving before React commits a just-fini
   const view = { get current() { return committed; }, set(patch) { queuedPatches.push(patch); } };
   const url = deferred();
   const file = { name: 'a.pdf', extension: 'pdf', size: 1024, url: () => url.promise, readBytes: async () => new Uint8Array() };
-  const operations = createPanelOperations(view, () => ({ playAudio: null, share: null, dismissedAction: undefined }));
+  const operations = createPanelOperations(view, () => ({ playAudio: async () => {}, share: null, dismissedAction: undefined }));
 
   const pending = operations.run('preview', file);
   // R135 MFO-4: previewLocalFile now validates blob URL grammar; use a well-formed same-scheme blob.

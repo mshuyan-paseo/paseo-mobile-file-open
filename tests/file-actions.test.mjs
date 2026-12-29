@@ -72,7 +72,7 @@ test('audioMime normalizes case and leading dot and rejects non-audio', () => {
   assert.equal(audioMime('.constructor'), null);
   assert.equal(audioMime('__proto__'), null);
   // client.playAudio accepts only an audio MIME type, and never raw PCM.
-  for (const ext of handledExtensions('ios', true)) {
+  for (const ext of handledExtensions('ios')) {
     const mime = audioMime(ext);
     if (mime) assert.match(mime, /^audio\/[\w.+-]+$/, ext);
   }
@@ -116,7 +116,7 @@ test('canPreview offers only PDF on the web and every kind on native clients', (
 });
 
 test('every extension with a preview button on the web is a PDF and every video hides it', () => {
-  for (const extension of handledExtensions('web', true)) {
+  for (const extension of handledExtensions('web')) {
     const kind = previewKind(extension);
     assert.equal(canPreview(kind, 'web'), extension === 'pdf', extension);
   }
@@ -134,50 +134,47 @@ const NEVER_HANDLED = ['wma', 'epub', 'mobi', 'zip', '7z', 'rar', 'tar', 'gz', '
 const PLATFORMS = ['web', 'ios', 'android', 'macos', 'windows', 'linux'];
 
 test('the web panel takes over audio and PDF only; native clients add video, documents and images', () => {
-  assert.deepEqual(handledExtensions('web', true), [...AUDIO, 'pdf']);
+  assert.deepEqual(handledExtensions('web'), [...AUDIO, 'pdf']);
   const native = [...AUDIO, ...NATIVE_ONLY.slice(0, 10), 'pdf', ...NATIVE_ONLY.slice(10)];
   for (const platform of PLATFORMS.slice(1)) {
-    assert.deepEqual(handledExtensions(platform, true), native, platform);
+    assert.deepEqual(handledExtensions(platform), native, platform);
   }
   // Formats without any panel action are no longer taken over on any platform.
   for (const extension of NEVER_HANDLED) {
     for (const platform of PLATFORMS) {
-      assert.ok(!handledExtensions(platform, true).includes(extension), `${extension} on ${platform}`);
+      assert.ok(!handledExtensions(platform).includes(extension), `${extension} on ${platform}`);
     }
     assert.equal(previewKind(extension), null, extension);
     assert.equal(audioMime(extension), null, extension);
   }
 });
 
-test('a client without playAudio takes over no audio format and keeps every preview', () => {
-  assert.deepEqual(handledExtensions('web', false), ['pdf']);
+test('R229 D-B4: every 0.23.0 client takes over all audio formats and keeps every preview', () => {
   for (const platform of PLATFORMS) {
-    const withAudio = handledExtensions(platform, true);
-    const withoutAudio = handledExtensions(platform, false);
-    assert.deepEqual(withoutAudio, withAudio.filter(extension => audioMime(extension) === null), platform);
-    assert.equal(new Set(withoutAudio).size, withoutAudio.length, `${platform}: no duplicate extensions`);
+    const extensions = handledExtensions(platform);
+    for (const audio of AUDIO) assert.ok(extensions.includes(audio), `${audio} on ${platform}`);
+    for (const preview of ['pdf']) assert.ok(extensions.includes(preview), `${preview} on ${platform}`);
+    assert.equal(new Set(extensions).size, extensions.length, `${platform}: no duplicate extensions`);
   }
 });
 
 test('every taken-over extension offers a preview or a listen button on its platform', () => {
   for (const platform of PLATFORMS) {
-    for (const canPlayAudio of [true, false]) {
-      const extensions = handledExtensions(platform, canPlayAudio);
-      for (const extension of extensions) {
-        // A listen button needs both an audio format and a client that plays audio.
-        const playable = canPlayAudio && audioMime(extension) !== null;
-        const previewable = canPreview(previewKind(extension), platform);
-        assert.ok(playable || previewable, `${extension} on ${platform} with playAudio ${canPlayAudio}`);
-      }
+    const extensions = handledExtensions(platform);
+    for (const extension of extensions) {
+      // The 0.23.0 host always provides playAudio, so an audio format is always playable.
+      const playable = audioMime(extension) !== null;
+      const previewable = canPreview(previewKind(extension), platform);
+      assert.ok(playable || previewable, `${extension} on ${platform}`);
     }
   }
 });
 
 test('every handled audio or preview format is registered with the file panel', () => {
-  for (const [platform, registered] of [['web', new Set(handledExtensions('web', true))], ['ios', new Set(handledExtensions('ios', true))]]) {
+  for (const [platform, registered] of [['web', new Set(handledExtensions('web'))], ['ios', new Set(handledExtensions('ios'))]]) {
     for (const ext of ['wav', 'mp3', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'aiff', 'aif', 'pdf']) assert.ok(registered.has(ext), `${ext} on ${platform}`);
   }
-  for (const ext of ['mp4', 'docx', 'heic']) assert.ok(handledExtensions('ios', true).includes(ext), ext);
+  for (const ext of ['mp4', 'docx', 'heic']) assert.ok(handledExtensions('ios').includes(ext), ext);
 });
 
 test('previewLocalFile accepts only on-device URLs', async () => {

@@ -1,6 +1,6 @@
 import { redactPaths, redactPrivateText } from "./private-text-redaction.ts";
 
-/** Audio formats with a “listen” button on every client that provides `playAudio`. */
+/** Audio formats with an in-app “listen” button in the panel. */
 const AUDIO_MIME_TYPES: Readonly<Record<string, string>> = {
   wav: 'audio/wav', mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac',
   flac: 'audio/flac', aif: 'audio/aiff', aiff: 'audio/aiff', ogg: 'audio/ogg', opus: 'audio/ogg',
@@ -14,14 +14,12 @@ const IMAGE_EXTENSIONS = ['heic', 'heif', 'tif', 'tiff', 'psd'];
  * Extensions the file panel takes over on `platform`: only formats that get a preview or a listen
  * button there (see `canPreview`), so the panel never opens just to show a file name. The web
  * client previews PDF only; native clients also preview video, office documents and images.
- * `canPlayAudio` tells whether the client provides `playAudio`; without it the panel could offer
- * nothing for an audio file, so no audio format is taken over.
+ * Paseo >=0.23.0 always provides `playAudio`, so every platform takes over all audio formats.
  */
-export function handledExtensions(platform: string, canPlayAudio: boolean): string[] {
-  const audio = canPlayAudio ? AUDIO_EXTENSIONS : [];
+export function handledExtensions(platform: string): string[] {
   return platform === 'web'
-    ? [...audio, 'pdf']
-    : [...audio, ...VIDEO_EXTENSIONS, 'pdf', ...DOCUMENT_EXTENSIONS, ...IMAGE_EXTENSIONS];
+    ? [...AUDIO_EXTENSIONS, 'pdf']
+    : [...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS, 'pdf', ...DOCUMENT_EXTENSIONS, ...IMAGE_EXTENSIONS];
 }
 
 export function audioMime(extension: string): string | null {
@@ -32,7 +30,7 @@ export function audioMime(extension: string): string | null {
 export const MAX_UI_ERROR_CHARS = 300;
 
 /**
- * Fixed English prose the current 0.22.4 host throws on a NON-delete read / play / share
+ * Fixed English prose the 0.22.4 host threw on a NON-delete read / play / share
  * failure, mapped to friendly Chinese (MFO-R46-01 dispatch 137-D; extended by
  * MFO-R47-01 dispatch 139). Verified first-hand in the real host (asar daemon +
  * `app-dist/_expo/static/js/web`); original anchors: `artifacts/self-check-133/fix-139/host-probe*.log`

@@ -75,7 +75,7 @@ test('MFO-03 224-B: the native preview URL is owned by the exact file handle tha
   let state = { ...EMPTY_PANEL_STATE, busy: { ...EMPTY_PANEL_STATE.busy } };
   const operations = createPanelOperations(
     { get current() { return state; }, set(patch) { state = { ...state, ...patch }; } },
-    () => ({ playAudio: null, share: null, dismissedAction: undefined }),
+    () => ({ playAudio: async () => {}, share: null, dismissedAction: undefined }),
   );
   const fileA = { name: 'a.pdf', extension: 'pdf', size: 1024, url: async () => 'file:///cache/a.pdf', readBytes: async () => new Uint8Array() };
   const fileB = { name: 'b.pdf', extension: 'pdf', size: 1024, url: async () => 'file:///cache/b.pdf', readBytes: async () => new Uint8Array() };

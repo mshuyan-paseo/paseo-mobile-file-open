@@ -118,8 +118,8 @@ function activeAudioBusyNotice(): string {
  * Each operation takes the file it acts on, and derives from it whatever depends on the file.
  */
 export type PanelOperationsDeps = {
-  /** The client's `playAudio`; null on a client that does not provide it. */
-  playAudio: ((audio: AudioSource) => Promise<void>) | null;
+  /** The 0.23.0 client's `playAudio`; the host always provides it. */
+  playAudio: (audio: AudioSource) => Promise<void>;
   /** The iOS system share sheet; null where the client has none. */
   share: ((content: { url: string; title: string }, options: { subject: string }) => Promise<unknown>) | null;
   dismissedAction: unknown;
@@ -285,7 +285,7 @@ export function createPanelOperations(
         // operations were created.
         const mime = audioMime(file.extension);
         const playAudio = current.playAudio;
-        if (!mime || !playAudio) throw new Error('此格式或当前客户端不支持应用内试听，请使用其他应用打开。');
+        if (!mime) throw new Error('此格式或当前客户端不支持应用内试听，请使用其他应用打开。');
         if (!Number.isFinite(file.size) || file.size < 0) {
           throw new Error('无法确认音频文件大小，已拒绝应用内试听，请使用“其他应用打开”试听。');
         }
